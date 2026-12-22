@@ -5,7 +5,7 @@ import { blake2b } from "@noble/hashes/blake2.js";
 export const T = {
   Hello: 0x01, Challenge: 0x02, HelloAck: 0x03, Welcome: 0x04,
   Subscribe: 0x10, Sync: 0x11, Update: 0x12, Broadcast: 0x13, Ack: 0x14, Unsubscribe: 0x15, Report: 0x16,
-  Presence: 0x20, CompactReq: 0x30, CompactPut: 0x31, Error: 0x7f,
+  Presence: 0x20, CompactReq: 0x30, CompactPut: 0x31, Propose: 0x40, Proposal: 0x41, Resolve: 0x42, Error: 0x7f,
 } as const;
 
 export const Code = {
@@ -18,7 +18,11 @@ export interface SyncMsg { doc: string; head_pos: number; entries: Entry[] | nul
 export interface CompactReqMsg { doc: string; id: Uint8Array; reports: { device: Uint8Array; vv: Uint8Array }[] | null }
 export interface AckMsg { doc: string; seq: number; pos: number; hash: Uint8Array }
 export interface BroadcastMsg { doc: string; pos: number; hash: Uint8Array; env: Uint8Array }
-export interface PresenceMsg { doc: string; from?: Uint8Array; data: Uint8Array }
+export interface PresenceMsg { doc: string; from?: Uint8Array; kind?: string; data: Uint8Array }
+export type ProposalState = "open" | "accepted" | "rejected";
+export interface ProposalMsg {
+  doc: string; fork: string; from: Uint8Array; kind: string; data: Uint8Array; state: ProposalState; by?: Uint8Array;
+}
 export interface ErrorMsg { code: number; msg: string; doc?: string; seq?: number }
 
 /** Signed and chained unit (spec §5). `ct` is the encrypted Loro update. */

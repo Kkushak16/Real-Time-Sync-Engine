@@ -46,7 +46,7 @@ func (c *conn) maybeCompact(doc string, h *docHub, head uint64) {
 	}
 	var w *conn
 	for o := range h.subs {
-		if o.claims.Allows("write:main", doc) {
+		if o.claims.CanWrite(doc) {
 			w = o
 			break
 		}
@@ -98,8 +98,8 @@ func (c *conn) report(m protocol.Report) {
 }
 
 func (c *conn) compactPut(m protocol.CompactPut) {
-	if !c.subs[m.Doc] || !c.claims.Allows("write:main", m.Doc) {
-		c.fail(protocol.CodeForbidden, "compaction needs write:main and a subscription", m.Doc, 0)
+	if !c.subs[m.Doc] || !c.claims.CanWrite(m.Doc) {
+		c.fail(protocol.CodeForbidden, "compaction needs write access and a subscription", m.Doc, 0)
 		return
 	}
 	h := c.srv.hub(m.Doc)

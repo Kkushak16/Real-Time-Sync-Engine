@@ -44,8 +44,12 @@ type client struct {
 }
 
 func (e *env) token(dev ed25519.PrivateKey, can ...string) []byte {
+	return e.tokenKind(dev, "human", can...)
+}
+
+func (e *env) tokenKind(dev ed25519.PrivateKey, kind string, can ...string) []byte {
 	tok, err := protocol.MintToken(e.root, protocol.Claims{
-		Sub: dev.Public().(ed25519.PublicKey), Kind: "human", Docs: []string{"*"}, Can: can, Exp: time.Now().Add(time.Hour).Unix(),
+		Sub: dev.Public().(ed25519.PublicKey), Kind: kind, Docs: []string{"*"}, Can: can, Exp: time.Now().Add(time.Hour).Unix(),
 	})
 	if err != nil {
 		e.t.Fatal(err)
@@ -67,8 +71,12 @@ func (e *env) dial() *client {
 
 // connect dials and completes the handshake with the given capabilities.
 func (e *env) connect(can ...string) *client {
+	return e.connectAs("human", can...)
+}
+
+func (e *env) connectAs(kind string, can ...string) *client {
 	c := e.dial()
-	c.send(protocol.TypeHello, protocol.Hello{Token: e.token(c.dev, can...)})
+	c.send(protocol.TypeHello, protocol.Hello{Token: e.tokenKind(c.dev, kind, can...)})
 	var ch protocol.Challenge
 	c.expect(protocol.TypeChallenge, &ch)
 	c.send(protocol.TypeHelloAck, protocol.HelloAck{Sig: ed25519.Sign(c.dev, append([]byte(AuthDomain), ch.Nonce...))})

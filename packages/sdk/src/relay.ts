@@ -1,13 +1,14 @@
 // Client side of the relay protocol (docs/spec/protocol.md v0.4).
 import { signChallenge } from "./auth.js";
 import {
-  decryptUpdate, encryptUpdate, Keyring, MissingKeyError, openPresence, openSnapshot, sealEnvelope, sealPresence,
-  sealSnapshot, verifyEnvelope,
+  decryptUpdate, encryptUpdate, Keyring, MissingKeyError, openPresence, openProposal, openSnapshot, sealEnvelope,
+  sealPresence, sealProposal, sealSnapshot, verifyEnvelope, type ProposalInfo,
 } from "./crypto.js";
 import { CrdtDoc } from "./doc.js";
 import {
   chainHash, Code, decode, decodeFrame, encodeFrame, equalBytes, GENESIS, T, toHex,
-  type AckMsg, type BroadcastMsg, type CompactReqMsg, type Entry, type Envelope, type ErrorMsg, type PresenceMsg, type SyncMsg,
+  type AckMsg, type BroadcastMsg, type CompactReqMsg, type Entry, type Envelope, type ErrorMsg, type PresenceMsg, type ProposalMsg,
+  type ProposalState, type SyncMsg,
 } from "./protocol.js";
 import type { Replica } from "./replica.js";
 import type { Cursor } from "./storage/types.js";
@@ -28,6 +29,17 @@ export class RelayError extends Error {
   }
 }
 
+/** A proposal to merge a fork into a document (spec §12), decrypted. */
+export interface Proposal extends ProposalInfo {
+  doc: string;
+  fork: string;
+  from: Uint8Array;
+  /** The proposer's token kind, set by the relay: "agent" or "human". */
+  kind: string;
+  state: ProposalState;
+  by?: Uint8Array;
+}
+
 export interface RelayOptions {
   url: string;
   token: Uint8Array;
@@ -36,7 +48,10 @@ export interface RelayOptions {
   devicePublicKey: Uint8Array;
   onStatus?: (s: RelayStatus) => void;
   onError?: (e: unknown) => void;
-  onPresence?: (doc: string, from: Uint8Array, data: Uint8Array) => void;
+  /** `kind` is the sender's token kind ("human" | "agent"), set by the relay. */
+  onPresence?: (doc: string, from: Uint8Array, data: Uint8Array, kind?: string) => void;
+  /** Proposals for attached documents: open ones after each catch-up, then every change. */
+  onProposal?: (p: Proposal) => void;
   /**
    * Web Locks name. Tabs of one device share an outbox, so only the tab holding the lock
    * talks to the relay; the others get relay updates over BroadcastChannel. `false` disables.
@@ -54,6 +69,7 @@ interface DocState {
   recent: Map<number, Uint8Array>; // chain hashes verified this session (pos -> hash), ahead of storage
   root?: Uint8Array; // the current snapshot's root: queued edits must not depend on anything older
   lastReport?: string; // hex of the last safe version sent
+  pins: Set<Uint8Array>; // versions this device still needs kept (an open fork's base), spec §12
   inflight: Map<number, Uint8Array>; // seq -> envelope bytes as sent
   firstSync: boolean;
   ready: boolean;
@@ -107,7 +123,7 @@ export class RelayConnection {
     if (keys.doc !== replica.docId) throw new Error(`keyring is for doc ${keys.doc}, not ${replica.docId}`);
     const cursor = (await replica.getCursor()) ?? { pos: 0, hash: GENESIS };
     const st: DocState = {
-      replica, keys, cursor, recent: new Map(), inflight: new Map(), firstSync: true, ready: false, halted: false,
+      replica, keys, cursor, recent: new Map(), inflight: new Map(), pins: new Set(), firstSync: true, ready: false, halted: false,
       flushing: false, again: false, pausedUntil: 0, unsub: () => {},
     };
     st.unsub = replica.onLocalPersisted(() => void this.flush(st));
@@ -127,6 +143,36 @@ export class RelayConnection {
   sendPresence(docId: string, data: Uint8Array): void {
     const st = this.docs.get(docId);
     if (this.online && st?.ready) this.send(T.Presence, { doc: docId, data: sealPresence(st.keys, this.opts.devicePublicKey, data) });
+  }
+
+  /** True once `docId` has caught up with the relay (its first SYNC is done) and is not halted. */
+  isReady(docId: string): boolean {
+    const st = this.docs.get(docId);
+    return !!st && st.ready && !st.halted;
+  }
+
+  /** Ask reviewers to merge `fork` into `docId`. Uses `docId`'s keys; the fork need not be attached here. */
+  propose(docId: string, fork: string, info: ProposalInfo): void {
+    const st = this.docs.get(docId);
+    if (!st) throw new Error(`attach ${docId} before proposing`);
+    this.send(T.Propose, { doc: docId, fork, data: sealProposal(st.keys, this.opts.devicePublicKey, fork, info) });
+  }
+
+  /** Record a decision. Merge first (`Replica.merge`): the relay only stores the verdict. */
+  resolve(docId: string, fork: string, state: "accepted" | "rejected"): void {
+    this.send(T.Resolve, { doc: docId, fork, state });
+  }
+
+  /** Keep compaction from cutting history below `version` on `docId` until the returned function is called. */
+  pin(docId: string, version: Uint8Array): () => void {
+    const st = this.docs.get(docId);
+    if (!st) throw new Error(`attach ${docId} before pinning`);
+    st.pins.add(version);
+    void this.reportVersion(st);
+    return () => {
+      st.pins.delete(version);
+      void this.reportVersion(st);
+    };
   }
 
   async close(): Promise<void> {
@@ -219,7 +265,21 @@ export class RelayConnection {
         } catch {
           break; // not from a key holder, or altered: presence is best effort, so drop it
         }
-        this.opts.onPresence?.(m.doc, m.from, data);
+        this.opts.onPresence?.(m.doc, m.from, data, m.kind);
+        break;
+      }
+      case T.Proposal: {
+        const m = decode<ProposalMsg>(body);
+        const st = this.docs.get(m.doc);
+        if (!st) break;
+        let info: ProposalInfo;
+        try {
+          info = openProposal(st.keys, m.from, m.fork, m.data);
+        } catch (e) {
+          this.report(new RelayError(`dropped a proposal that does not decrypt: ${e}`, "crypto", m.doc));
+          break;
+        }
+        this.opts.onProposal?.({ ...info, doc: m.doc, fork: m.fork, from: m.from, kind: m.kind, state: m.state, by: m.by });
         break;
       }
       case T.CompactReq:
@@ -303,7 +363,7 @@ export class RelayConnection {
   private async reportVersion(st: DocState): Promise<void> {
     if (!this.online || st.halted || st.firstSync) return;
     try {
-      const vv = await st.replica.safeVersion();
+      const vv = CrdtDoc.minVersion([await st.replica.safeVersion(), ...st.pins]);
       const hex = toHex(vv);
       if (hex === st.lastReport) return;
       st.lastReport = hex;
@@ -392,6 +452,7 @@ export class RelayConnection {
    * Positions this device never saw (below a snapshot it jumped over) can't be checked: accepted.
    */
   private async seen(st: DocState, pos: number, hash: Uint8Array, before: number): Promise<boolean> {
+    if (!Number.isSafeInteger(pos) || pos < 0) return false; // malformed (or a pre-v0.4 envelope without prev_pos)
     if (pos === 0) return equalBytes(hash, GENESIS);
     if (pos >= before) return false;
     const known = st.recent.get(pos) ?? (await st.replica.chainHash(pos));

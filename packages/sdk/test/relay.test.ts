@@ -10,10 +10,11 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { Replica } from "../src/replica.js";
 import { MemoryStorage } from "../src/storage/memory.js";
-import { RelayConnection, RelayError, type RelayStatus } from "../src/relay.js";
+import { RelayConnection, RelayError, type Proposal, type RelayStatus } from "../src/relay.js";
+import { forkId, openFork, previewMerge } from "../src/agents.js";
 import { generateDeviceKey, keyFromSeed, mintToken, publicKeyBytes } from "../src/auth.js";
 import { toHex } from "../src/protocol.js";
-import { generateBoxKey, Keyring, openKeyring, sealKeyring } from "../src/crypto.js";
+import { generateBoxKey, Keyring, keyringFor, openKeyring, sealKeyring } from "../src/crypto.js";
 import { CrdtDoc } from "../src/doc.js";
 
 const relayDir = resolve(fileURLToPath(new URL("../../../relay", import.meta.url)));
@@ -64,10 +65,10 @@ async function startRelay(opts: { addr?: string; db?: string; rootPub?: Uint8Arr
   return { url: `ws://${addr}`, addr, db, stop };
 }
 
-async function device(can = ["read", "write:main"], tokenRoot = root) {
+async function device(can = ["read", "write:main"], tokenRoot = root, kind: "human" | "agent" = "human") {
   const key = await generateDeviceKey();
   const pub = await publicKeyBytes(key.publicKey);
-  const token = await mintToken(tokenRoot, { sub: pub, kind: "human", docs: ["*"], can, exp: Math.floor(Date.now() / 1000) + 3600 });
+  const token = await mintToken(tokenRoot, { sub: pub, kind, docs: ["*"], can, exp: Math.floor(Date.now() / 1000) + 3600 });
   return { key, pub, token };
 }
 
@@ -83,17 +84,21 @@ async function client(url: string, docId: string, extra: { lock?: string | false
   const dev = extra.dev ?? (await device());
   const errors: unknown[] = [];
   const statuses: RelayStatus[] = [];
+  const proposals: Proposal[] = [];
+  const presence: { data: string; kind?: string }[] = [];
   const replica = await Replica.open({ docId, storage: extra.storage ?? new MemoryStorage(), channel: false });
   const relay = new RelayConnection({
     url, token: dev.token, deviceKey: dev.key.privateKey, devicePublicKey: dev.pub,
     lock: extra.lock ?? false, backoff: { minMs: 50, maxMs: 200 },
     onError: (e) => errors.push(e), onStatus: (s) => statuses.push(s),
+    onProposal: (p) => proposals.push(p),
+    onPresence: (_d, _f, data, kind) => presence.push({ data: new TextDecoder().decode(data), kind }),
   });
   const keys = extra.keys ?? ringFor(docId);
   await relay.attach(replica, keys);
   relay.start();
   cleanups.push(async () => { await relay.close(); await replica.close(); });
-  return { replica, relay, errors, statuses, dev, keys };
+  return { replica, relay, errors, statuses, dev, keys, proposals, presence };
 }
 
 const text = (r: Replica) => r.doc.loro.getText("t").toString();
@@ -107,6 +112,9 @@ const drained = (r: Replica) => async () => {
   await r.flush();
   return (await r.pending()).length === 0;
 };
+
+const audit = (db: string) => execFileSync(relayBin, ["audit", "-db", db], { encoding: "utf8" });
+const compacted = (db: string) => Number(/\((\d+) compacted\)/.exec(audit(db))?.[1] ?? 0);
 
 async function waitFor(check: () => boolean | Promise<boolean>, what = "condition", ms = 8000) {
   const end = Date.now() + ms;
@@ -302,8 +310,6 @@ describe.skipIf(!hasGo)("RelayConnection against the Go relay", () => {
 });
 
 describe.skipIf(!hasGo)("fleet-aware compaction (spec §11)", () => {
-  const audit = (db: string) => execFileSync(relayBin, ["audit", "-db", db], { encoding: "utf8" });
-  const compacted = (db: string) => Number(/\((\d+) compacted\)/.exec(audit(db))?.[1] ?? 0);
   const isShallow = (r: Replica) => r.doc.loro.isShallow();
 
   /** b syncs and reports, then goes offline and edits; returns b's storage and identity to come back with. */
@@ -376,3 +382,109 @@ describe.skipIf(!hasGo)("fleet-aware compaction (spec §11)", () => {
     expect(text(a.replica)).not.toContain("[b offline]"); // and nothing unmergeable was sent
   });
 });
+
+describe.skipIf(!hasGo)("agents on forks (spec §12, ADR-0005)", () => {
+  type Client = Awaited<ReturnType<typeof client>>;
+
+  /** An agent device: reads main, edits a fork, proposes it. Returns its fork replica. */
+  async function agentEdits(url: string, doc: string, name: string, edit: (t: string) => string) {
+    const agent = await client(url, doc, { dev: await device(["read", "fork"], root, "agent") });
+    await waitFor(() => agent.replica.doc.loro.getText("t").length > 0, "agent synced main");
+    const fork = await openFork(agent.replica, name, new MemoryStorage());
+    const base = agent.replica.doc.version();
+    await agent.relay.attach(fork, keyringFor(agent.keys, fork.docId));
+    const t = fork.doc.loro.getText("t");
+    t.update(edit(t.toString()));
+    fork.commit();
+    await waitFor(drained(fork), "fork edits on the relay");
+    const unpin = agent.relay.pin(doc, base);
+    agent.relay.propose(doc, fork.docId, { title: `edit by ${name}`, summary: "test", base });
+    cleanups.push(() => fork.close());
+    return { agent, fork, unpin };
+  }
+
+  /** The reviewer opens the fork through the relay, previews it, and merges or rejects. */
+  async function review(human: Client, fork: string, accept: boolean) {
+    await waitFor(() => human.proposals.some((p) => p.fork === fork && p.state === "open"), "proposal reaches the human");
+    const name = fork.split("~")[1];
+    const f = await openFork(human.replica, name, new MemoryStorage());
+    await human.relay.attach(f, keyringFor(human.keys, f.docId));
+    await waitFor(async () => (await f.getCursor())?.pos === 1, "reviewer has the fork's edits");
+    const preview = previewMerge(human.replica.doc, f.doc);
+    if (accept) await human.replica.merge(preview.update);
+    human.relay.resolve(human.replica.docId, fork, accept ? "accepted" : "rejected");
+    human.relay.detach(f.docId);
+    await f.close();
+    return preview;
+  }
+
+  it("an agent proposes on a fork; a human previews, accepts, and the merge reaches everyone", async () => {
+    const r = await startRelay();
+    const doc = randomUUID();
+    const human = await client(r.url, doc);
+    type(human.replica, "hello world");
+    await waitFor(drained(human.replica), "main written");
+
+    const { agent, fork } = await agentEdits(r.url, doc, "claude-1", (t) => t.replace("world", "brave world"));
+    expect(text(human.replica)).toBe("hello world"); // nothing reaches main before review
+    await waitFor(() => human.proposals.length > 0, "proposal");
+    expect(human.proposals[0]).toMatchObject({ fork: fork.docId, kind: "agent", state: "open", title: "edit by claude-1" });
+
+    const preview = await review(human, fork.docId, true);
+    expect(preview.after).toEqual({ t: "hello brave world" });
+    await waitFor(() => text(agent.replica) === "hello brave world", "the merge reaches the agent's main");
+    await waitFor(() => agent.proposals.some((x) => x.state === "accepted"), "agent learns the verdict");
+    expect(human.errors).toEqual([]);
+    expect(agent.errors).toEqual([]);
+    expect(audit(r.db)).toContain("ok"); // the merge is an ordinary signed entry by the human
+  });
+
+  it("a rejected proposal changes nothing", async () => {
+    const r = await startRelay();
+    const doc = randomUUID();
+    const human = await client(r.url, doc);
+    type(human.replica, "keep me");
+    await waitFor(drained(human.replica), "main written");
+    const { agent, fork } = await agentEdits(r.url, doc, "claude-2", () => "replaced");
+    await review(human, fork.docId, false);
+    await waitFor(() => agent.proposals.some((x) => x.state === "rejected"), "agent learns the verdict");
+    expect(text(human.replica)).toBe("keep me");
+  });
+
+  it("an agent cannot write to main, and its presence is labelled", async () => {
+    const r = await startRelay();
+    const doc = randomUUID();
+    const human = await client(r.url, doc);
+    type(human.replica, "x");
+    const agent = await client(r.url, doc, { dev: await device(["read", "fork", "write:main"], root, "agent") });
+    await waitFor(() => agent.relay.status === "online" && text(agent.replica) === "x", "agent online");
+    agent.relay.sendPresence(doc, new TextEncoder().encode("claude here"));
+    await waitFor(() => human.presence.some((p) => p.data === "claude here" && p.kind === "agent"), "agent presence");
+    type(agent.replica, "!");
+    await waitFor(() => agent.errors.some((e) => (e as RelayError).kind === "forbidden"), "4403 for an agent on main");
+    expect(text(human.replica)).toBe("x");
+  });
+
+  it("an open fork pins its base: a device that joins after compaction can still merge it", async () => {
+    const r = await startRelay({ args: ["-compact-every", "8"] });
+    const doc = randomUUID();
+    const human = await client(r.url, doc);
+    type(human.replica, "base");
+    await waitFor(drained(human.replica), "main written");
+    const { agent, fork } = await agentEdits(r.url, doc, "claude-3", (t) => t + " +agent");
+    for (const ch of "1234") type(human.replica, ch); // 5 entries: below the trigger
+    await waitFor(() => text(agent.replica) === "base1234", "agent's main moves past the fork's base");
+    await new Promise((res) => setTimeout(res, 1500)); // its newer version is reported, so only the pin holds the base
+    for (const ch of "56789") type(human.replica, ch);
+    await waitFor(async () => (await drained(human.replica)()) && compacted(r.db) > 0, "compaction");
+
+    const late = await client(r.url, doc); // starts from the snapshot
+    await waitFor(() => text(late.replica) === "base123456789", "late device synced");
+    expect(late.replica.doc.loro.isShallow()).toBe(true);
+    await review(late, fork.docId, true);
+    // Both inserted at position 4 concurrently; peer ids decide the order, so check both survived.
+    expect(text(late.replica)).toMatch(/^base(123456789 \+agent| \+agent123456789)$/);
+    expect(late.errors).toEqual([]);
+  });
+});
+

@@ -113,6 +113,18 @@ export class Replica {
     return () => this.persistedListeners.delete(cb);
   }
 
+  /**
+   * Merge someone else's update (an accepted fork) as this device's own change: it is imported,
+   * then queued and signed like a local commit, so it reaches the document's log.
+   */
+  async merge(update: Uint8Array): Promise<void> {
+    const before = this.doc.version();
+    this.doc.import(update);
+    const delta = this.doc.exportSince(before);
+    if (!CrdtDoc.covers(before, this.doc.version())) this.persistLocal(delta);
+    await this.writes;
+  }
+
   /** Apply an update that came from outside this device (the relay). */
   async applyRemote(update: Uint8Array): Promise<void> {
     this.doc.import(update);

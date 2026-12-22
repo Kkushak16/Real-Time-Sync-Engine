@@ -15,6 +15,14 @@
       textarea { width: 100%; min-height: 50vh; font: 1rem/1.5 ui-monospace, monospace; padding: 0.75rem; box-sizing: border-box; }
       #peers { font-size: 0.9rem; min-height: 1.5rem; }
       .warn { font-size: 0.8rem; opacity: 0.7; }
+      #proposals { margin-top: 1.5rem; }
+      .proposal { border: 1px solid #8885; border-radius: 8px; padding: 0.75rem 1rem; margin: 0.75rem 0; }
+      .proposal h3 { margin: 0 0 0.25rem; font-size: 1rem; }
+      .proposal .meta { font-size: 0.85rem; opacity: 0.75; }
+      .proposal pre { white-space: pre-wrap; font: 0.95rem/1.5 ui-monospace, monospace; background: #8881; padding: 0.5rem; border-radius: 6px; }
+      ins { background: #2a74; text-decoration: none; }
+      del { background: #c335; }
+      .proposal button { margin-right: 0.5rem; }
     </style>
   </head>
   <body>
@@ -25,6 +33,11 @@
     <label for="body">Shared note (synced through the relay; works offline)</label>
     <textarea id="body" spellcheck="false"></textarea>
     <p id="peers" aria-live="polite"></p>
+    <section id="proposals" aria-labelledby="proposals-h">
+      <h2 id="proposals-h">Proposals</h2>
+      <p id="no-proposals">No proposals. An AI agent's edits land here for review; it cannot change the note directly.</p>
+      <div id="proposal-list"></div>
+    </section>
     <p class="warn">Dev demo only: the page mints its own token from the root key in the URL. Never do this in production.</p>
     <script type="module" src="./main.ts"></script>
   </body>

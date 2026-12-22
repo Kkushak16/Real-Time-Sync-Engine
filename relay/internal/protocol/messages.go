@@ -1,6 +1,9 @@
 package protocol
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Message bodies (spec §4). Byte fields are CBOR byte strings.
 
@@ -94,7 +97,35 @@ type Unsubscribe struct {
 type Presence struct {
 	Doc  string `cbor:"doc"`
 	From []byte `cbor:"from,omitempty"` // set by the relay
+	Kind string `cbor:"kind,omitempty"` // set by the relay from the sender's token: "human" | "agent"
 	Data []byte `cbor:"data"`
+}
+
+// Propose opens (or updates) a proposal to merge Fork into Doc (spec §12). Data is
+// encrypted for document members; the relay sees only the ids.
+type Propose struct {
+	Doc  string `cbor:"doc"`
+	Fork string `cbor:"fork"`
+	Data []byte `cbor:"data"`
+}
+
+// Proposal tells a document's subscribers about a proposal and its state.
+type Proposal struct {
+	Doc   string `cbor:"doc"`
+	Fork  string `cbor:"fork"`
+	From  []byte `cbor:"from"`
+	Kind  string `cbor:"kind"`
+	Data  []byte `cbor:"data"`
+	State string `cbor:"state"` // "open" | "accepted" | "rejected"
+	By    []byte `cbor:"by,omitempty"`
+}
+
+// Resolve closes a proposal. Accepting it does not merge anything: the reviewer merges with
+// ordinary signed updates; this only records the decision.
+type Resolve struct {
+	Doc   string `cbor:"doc"`
+	Fork  string `cbor:"fork"`
+	State string `cbor:"state"` // "accepted" | "rejected"
 }
 
 type ErrorMsg struct {
@@ -143,5 +174,18 @@ func ValidDocID(id string) error {
 	if id == "" || len(id) > MaxDocIDLen {
 		return fmt.Errorf("doc id must be 1..%d bytes", MaxDocIDLen)
 	}
+	main, fork, isFork := strings.Cut(id, ForkSep)
+	if main == "" || (isFork && (fork == "" || strings.Contains(fork, ForkSep))) {
+		return fmt.Errorf("doc id must be <main> or <main>%s<fork>, both non-empty", ForkSep)
+	}
 	return nil
+}
+
+// ForkSep separates a document id from a fork name: "notes~claude-1" is a fork of "notes".
+const ForkSep = "~"
+
+// MainDoc returns the document a fork belongs to (the id itself for a main document).
+func MainDoc(id string) string {
+	main, _, _ := strings.Cut(id, ForkSep)
+	return main
 }

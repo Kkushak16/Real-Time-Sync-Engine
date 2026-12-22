@@ -13,16 +13,31 @@ const go = process.env.GO ?? (existsSync("D:/go/bin/go.exe") ? "D:/go/bin/go.exe
 const bin = `${here}relay-demo${process.platform === "win32" ? ".exe" : ""}`;
 
 execFileSync(go, ["build", "-o", bin, "./cmd/relay"], { cwd: relayDir, stdio: "inherit" });
+// The MCP server runs from packages/mcp/dist, which imports the SDK's dist.
+execFileSync("npm", ["run", "build", "-w", "packages/sdk", "-w", "packages/mcp"], { cwd: `${here}../..`, stdio: "inherit", shell: true });
 
 // Ed25519 root key: raw 32-byte seed -> PKCS#8 -> public key (last 32 bytes of the SPKI DER).
 const keysFile = `${here}demo-keys.json`;
 const keys = existsSync(keysFile)
   ? JSON.parse(readFileSync(keysFile, "utf8"))
   : { root: randomBytes(32).toString("hex"), doc: randomBytes(32).toString("hex") };
+keys.agent ??= randomBytes(32).toString("hex"); // the AI agent's own device key
 writeFileSync(keysFile, JSON.stringify(keys));
-const seed = Buffer.from(keys.root, "hex");
-const der = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]);
-const pub = createPublicKey(createPrivateKey({ key: der, format: "der", type: "pkcs8" })).export({ format: "der", type: "spki" }).subarray(-32);
+const pubOf = (seedHex) => {
+  const der = Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), Buffer.from(seedHex, "hex")]);
+  return createPublicKey(createPrivateKey({ key: der, format: "der", type: "pkcs8" })).export({ format: "der", type: "spki" }).subarray(-32);
+};
+const pub = pubOf(keys.root);
+
+// An agent token: kind "agent", read + fork only, so the relay refuses its writes to the note itself.
+const agentToken = execFileSync(bin, ["token", "-root-priv", keys.root + pub.toString("hex"), "-sub", pubOf(keys.agent).toString("hex"),
+  "-kind", "agent", "-can", "read,fork", "-docs", "demo-notes", "-ttl", "8h"], { encoding: "utf8" }).trim();
+// mcp.json holds the agent's token and the document key: it is git-ignored and stays on this machine.
+const mcpFile = `${here}mcp.json`;
+writeFileSync(mcpFile, JSON.stringify({ mcpServers: { rtse: {
+  command: "node", args: [fileURLToPath(new URL("../../packages/mcp/dist/main.js", import.meta.url))],
+  env: { RTSE_RELAY: "ws://127.0.0.1:8787", RTSE_DOC: "demo-notes", RTSE_TOKEN: agentToken, RTSE_DEVICE_SEED: keys.agent, RTSE_DOC_KEY: keys.doc },
+} } }, null, 2));
 
 const relay = spawn(bin, ["serve", "-addr", "127.0.0.1:8787", "-db", `${here}demo.db`, "-root-pub", pub.toString("hex")], { stdio: ["ignore", "pipe", "inherit"] });
 await new Promise((ok, fail) => {
@@ -36,6 +51,7 @@ const base = "http://localhost:5173/";
 // The URL fragment never reaches a server: the document key goes to the browsers, not the relay.
 const hash = (name) => `#relay=ws://127.0.0.1:8787&root=${keys.root}&key=${keys.doc}&name=${name}`;
 console.log(`\nOpen two windows:\n  ${base}${hash("alice")}\n  ${base}${hash("bob")}\n\nStop the relay (Ctrl+C here) to see offline editing; restart to see it sync.\n`);
+console.log(`Let Claude propose edits (it can only write to forks; you accept or reject in the page):\n  claude --mcp-config ${mcpFile}\n`);
 
 const stop = () => { relay.kill(); vite.close().then(() => process.exit(0)); };
 process.on("SIGINT", stop);

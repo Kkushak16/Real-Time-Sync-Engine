@@ -1,6 +1,6 @@
-# Threat Model v0.4
+# Threat Model v0.5
 
-Status: **frozen 2026-12-23.** v0.4 follows protocol v0.4 (see the changelog at the end).
+Status: **frozen 2026-12-23.** v0.5 follows protocol v0.5 (see the changelog at the end).
 
 ## Assets
 
@@ -53,8 +53,11 @@ The left column is **metadata leakage**. It is the cost of routing, compaction a
 | T14 | Seq reused by a buggy client | Synthetic nonces: different plaintexts never share a nonce. The relay rejects a reused seq with different content (`4409`). | — |
 | T15 | Relay forces eviction | A relay can leave a device's report out of `COMPACT_REQ`, or replace the snapshot with an older valid one. The device then halts with `evicted` and keeps its local data; nothing is merged wrongly. | Availability only. A relay can already refuse service. Rebasing evicted edits (deferred) would remove the cost. |
 | T16 | Snapshot shared across tabs | The leader tab imports the snapshot. If its document was empty, it forwards the shallow snapshot itself, which another tab's non-empty document cannot import. | **Untested edge case.** A follower tab may miss the snapshot until it reloads. No data is lost, and a reload fixes it. |
+| T17 | An AI agent changes a document without review | The relay refuses `write:main` to `kind: "agent"` tokens, even with `admin` (tested). Agents write only to forks; a human merges with their own signed update. | The agent's host holds the document key, so it can **read** everything and could leak it. That is the explicit trust decision of giving an agent access (ADR-0005). |
+| T18 | Relay lies about a proposal's verdict | `state` and `by` are relay-asserted and only advisory. What the document contains is decided by signed log entries: a fake "accepted" merges nothing, and a merge is always signed by the human who made it. | A relay can hide a proposal from reviewers, or show a wrong verdict to the agent. Availability and UX only. |
+| T19 | Forged or altered proposal text | Title, summary and base are encrypted with the document key; sender and fork are in the AD, so the relay cannot move a proposal to another fork or sender. The fork's edits are signed entries in its own log. | A member who holds the key can write a misleading title. The reviewer sees the actual diff, so the diff, not the title, is what to trust. |
 
-## Out of scope (v0.4)
+## Out of scope (v0.5)
 
 - Hiding metadata (traffic shape, timing). That needs mixnets or padding.
 - Post-compromise security inside a session (MLS-style ratcheting).
@@ -62,6 +65,8 @@ The left column is **metadata leakage**. It is the cost of routing, compaction a
 - Compromised client devices.
 
 ## Changelog
+
+- **v0.5 (2026-12-23):** phase 5. T17–T19 added for AI agents.
 
 - **v0.4 (2026-12-23):** phase 4. T10 implemented and tested; `prev_pos` makes T3's fork check exact; T15 (forced eviction) and T16 (snapshot across tabs) added.
 

@@ -175,6 +175,8 @@ describe("client verifies authors and encryption", () => {
     const e1 = await remoteEnv(1, "a");
     await expectHalt("fork", e1, await remoteEnv(2, "x", { prev: [1, new Uint8Array(32).fill(3)] }));
     await expectHalt("fork", await remoteEnv(1, "x", { prev: [0, new Uint8Array(32).fill(3)] })); // fake genesis
+    // A signed envelope without a usable prev_pos (e.g. written before v0.4) stops cleanly, not in storage.
+    await expectHalt("fork", await remoteEnv(1, "x", { prev: [-1 as number, GENESIS] }));
   });
 
   it("accepts prev_hash pointing at any earlier entry", async () => {

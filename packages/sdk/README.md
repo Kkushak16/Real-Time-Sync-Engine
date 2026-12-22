@@ -40,6 +40,7 @@ const relay = new RelayConnection({
   deviceKey: key.privateKey,
   devicePublicKey: await publicKeyBytes(key.publicKey),
   onStatus: (s) => console.log(s),               // waiting-for-leader | connecting | online | offline | unauthorized
+  onProposal: (p) => console.log(p.title, p.state), // agents' merge proposals (below)
   onError: (e) => console.error(e),              // RelayError kind: rollback | chain | fork | signature | crypto | key | snapshot | evicted | auth | forbidden | relay
 });
 const keys = Keyring.create(doc.docId);          // the document key: share it with members, never with the relay
@@ -55,6 +56,30 @@ Nothing to call: the connection reports the oldest version this device still nee
 
 - `snapshot`: the relay served a snapshot that drops edits this device already saw. Syncing stops for the doc.
 - `evicted`: this device was offline longer than the relay's `-max-offline`, and its queued edits depend on history that was compacted away. Syncing stops; the local edits stay in the replica. Copy them out (for example `doc.loro.toJSON()`) and re-apply them to a fresh replica.
+
+### Agents and proposals
+
+An agent (kind `agent` token: `read` + `fork`) never writes the document itself. It edits a fork and proposes it; a human previews and merges.
+
+```ts
+import { openFork, previewMerge, keyringFor } from "@rtse/sdk";
+
+// Agent
+const fork = await openFork(doc, "claude-1", new MemoryStorage());   // starts from doc's current state
+await relay.attach(fork, keyringFor(keys, fork.docId));              // same keys, fork's own id
+fork.doc.loro.getText("body").update("improved text"); fork.commit();
+const unpin = relay.pin(doc.docId, doc.doc.version());               // keep the base through compaction
+relay.propose(doc.docId, fork.docId, { title: "Tighten intro", summary: "...", base: doc.doc.version() });
+
+// Reviewer (onProposal fired): open the same fork, preview, decide
+const f = await openFork(doc, "claude-1", new MemoryStorage());
+await relay.attach(f, keyringFor(keys, f.docId));                    // follows the agent's edits live
+const preview = previewMerge(doc.doc, f.doc);                        // { before, after, diff, update }
+await doc.merge(preview.update);                                      // your own signed update
+relay.resolve(doc.docId, f.docId, "accepted");                       // or "rejected", without merging
+```
+
+The MCP server in [`packages/mcp`](../mcp) wraps the agent side for Claude and other MCP clients.
 
 ### Share and rotate keys
 
@@ -82,7 +107,8 @@ const backup = await sealKeyring(keys, recovery.publicKey);     // store anywher
 | `MemoryStorage` | Tests, throwaway docs |
 | `IndexedDbStorage` | Browser |
 | `SqliteStorage` | Node (`@rtse/sdk/sqlite`, built-in `node:sqlite`) |
-| `RelayConnection` | Relay client: handshake, catch-up, live updates, outbox flush, presence |
+| `RelayConnection` | Relay client: handshake, catch-up, live updates, outbox flush, presence, proposals, compaction |
+| `openFork`, `previewMerge`, `forkId` | Agent forks and merge review |
 | `generateDeviceKey`, `mintToken`, `keyFromSeed` | Ed25519 keys and tokens on WebCrypto |
 
 Design notes: [ADR-0006](../../docs/adr/0006-local-storage-and-tabs.md).

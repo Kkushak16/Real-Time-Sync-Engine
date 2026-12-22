@@ -286,6 +286,16 @@ func (c *conn) handle(typ byte, body []byte) {
 		if err = protocol.Unmarshal(body, &m); err == nil {
 			c.compactPut(m)
 		}
+	case protocol.TypePropose:
+		var m protocol.Propose
+		if err = protocol.Unmarshal(body, &m); err == nil {
+			c.propose(m)
+		}
+	case protocol.TypeResolve:
+		var m protocol.Resolve
+		if err = protocol.Unmarshal(body, &m); err == nil {
+			c.resolve(m)
+		}
 	default:
 		c.fail(protocol.CodeMalformed, "unknown message type", "", 0)
 	}
@@ -352,6 +362,16 @@ func (c *conn) subscribe(m protocol.Subscribe) {
 			break
 		}
 	}
+	if protocol.MainDoc(m.Doc) == m.Doc { // open proposals follow the catch-up (spec §12)
+		open, err := c.srv.store.OpenProposals(m.Doc)
+		if err != nil {
+			c.fail(protocol.CodeMalformed, "storage error", m.Doc, 0)
+			return
+		}
+		for _, p := range open {
+			c.enqueue(protocol.TypeProposal, proposalMsg(m.Doc, p))
+		}
+	}
 	h.subs[c] = struct{}{}
 	c.subs[m.Doc] = true
 }
@@ -365,8 +385,8 @@ func (c *conn) update(m protocol.Update) {
 	switch {
 	case !c.subs[m.Doc]:
 		c.fail(protocol.CodeForbidden, "subscribe before sending updates", m.Doc, env.Seq)
-	case !c.claims.Allows("write:main", m.Doc):
-		c.fail(protocol.CodeForbidden, "token lacks write:main", m.Doc, env.Seq)
+	case !c.claims.CanWrite(m.Doc):
+		c.fail(protocol.CodeForbidden, "token cannot write this document (agents write only to forks)", m.Doc, env.Seq)
 	case env.Doc != m.Doc || !bytes.Equal(env.Device, c.claims.Sub) || env.Seq == 0:
 		c.fail(protocol.CodeMalformed, "envelope doc, device or seq invalid", m.Doc, env.Seq)
 	case protocol.VerifyEnvelope(&env) != nil:
@@ -428,7 +448,7 @@ func (c *conn) presenceMsg(m protocol.Presence) {
 	if !c.presence.take() {
 		return // presence is best-effort: drop silently
 	}
-	m.From = c.claims.Sub
+	m.From, m.Kind = c.claims.Sub, c.claims.Kind
 	h := c.srv.hub(m.Doc)
 	h.mu.Lock()
 	defer h.mu.Unlock()

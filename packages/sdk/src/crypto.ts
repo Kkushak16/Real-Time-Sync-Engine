@@ -200,6 +200,35 @@ export function openPresence(ring: Keyring, from: Uint8Array, sealed: Uint8Array
   return xchacha20poly1305(ring.key(key), nonce, presenceAD(ring.doc, from, key)).decrypt(ct);
 }
 
+// ---- Proposals (spec §12) -------------------------------------------------------------
+
+/** What a proposal says, readable only by document members. `base` is the fork's base version. */
+export interface ProposalInfo { title: string; summary: string; base: Uint8Array }
+
+const proposalAD = (doc: string, fork: string, from: Uint8Array, key: number) => encode({ doc, fork, from, key, t: "proposal" });
+
+/** Encrypt a proposal for `fork` of `ring.doc`. Sender and fork are bound in the associated data. */
+export function sealProposal(ring: Keyring, from: Uint8Array, fork: string, info: ProposalInfo): Uint8Array {
+  const key = ring.current;
+  const nonce = random(NONCE);
+  const ct = xchacha20poly1305(ring.key(key), nonce, proposalAD(ring.doc, fork, from, key)).encrypt(encode(info));
+  return encode({ key, nonce, ct });
+}
+
+export function openProposal(ring: Keyring, from: Uint8Array, fork: string, sealed: Uint8Array): ProposalInfo {
+  const { key, nonce, ct } = decode<{ key: number; nonce: Uint8Array; ct: Uint8Array }>(sealed);
+  const info = decode<ProposalInfo>(xchacha20poly1305(ring.key(key), nonce, proposalAD(ring.doc, fork, from, key)).decrypt(ct));
+  if (typeof info?.title !== "string" || typeof info.summary !== "string" || !(info.base instanceof Uint8Array)) {
+    throw new Error("malformed proposal");
+  }
+  return info;
+}
+
+/** The same keys for another document id (a fork is encrypted with its document's keys). */
+export function keyringFor(ring: Keyring, doc: string): Keyring {
+  return new Keyring(doc, ring.entries(), ring.current);
+}
+
 // ---- Sharing keyrings (invites, new devices, recovery) ---------------------------------
 
 /**

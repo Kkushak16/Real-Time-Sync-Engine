@@ -1,6 +1,6 @@
-# Sync Protocol v0.4
+# Sync Protocol v0.5
 
-Status: **frozen 2026-12-23 (v0.4).** Changes need a new version and a changelog entry. Implemented by `relay/` (Go) and `packages/sdk` (TypeScript). The two implementations are checked against shared test vectors in [`vectors.json`](vectors.json).
+Status: **frozen 2026-12-23 (v0.5).** Changes need a new version and a changelog entry. Implemented by `relay/` (Go) and `packages/sdk` (TypeScript). The two implementations are checked against shared test vectors in [`vectors.json`](vectors.json).
 
 ## 1. Transport
 
@@ -13,7 +13,7 @@ Status: **frozen 2026-12-23 (v0.4).** Changes need a new version and a changelog
 
 | Name | Format |
 |---|---|
-| `doc` | UTF-8 string, 1–128 bytes. **The relay sees it.** Apps should use random ids, not titles (threat model). |
+| `doc` | UTF-8 string, 1–128 bytes. **The relay sees it.** Apps should use random ids, not titles (threat model). A main document id contains no `~`; `<doc>~<name>` is fork `name` of `doc` (§12). |
 | `device` | Ed25519 public key, 32 bytes. Equals the token's `sub`. |
 | `seq` | u64 ≥ 1, unique per (`doc`, `device`). It is assigned in commit order, but may **arrive** out of order. |
 | `pos` | u64 ≥ 1, the relay's log position per document. Strictly increasing and never reused. |
@@ -30,9 +30,10 @@ A token is `CBOR {p: bstr, s: bstr}`:
 claims = {
   iss: bstr,        # root public key (must equal the relay's configured root)
   sub: bstr,        # device public key
-  kind: "human" | "agent",
+  kind: "human" | "agent",   # an agent never gets write:main (§12)
   docs: [tstr],     # ["*"] or explicit doc ids
   can: [tstr],      # "read", "write:main", "fork", "admin" (admin implies all)
+                    # a grant for doc also covers its forks
   exp: uint         # unix seconds
 }
 ```
@@ -62,12 +63,14 @@ Any failure closes the connection with `4401`. Clients must not retry automatica
 | 0x14 | `ACK` | R→C | `{doc, seq, pos, hash}` |
 | 0x15 | `UNSUBSCRIBE` | C→R | `{doc}` |
 | 0x16 | `REPORT` | C→R | `{doc, vv}`: the client's safe version (§11) |
-| 0x20 | `PRESENCE` | both | `{doc, data, from?}`: the relay sets `from`; never stored |
+| 0x20 | `PRESENCE` | both | `{doc, data, from?, kind?}`: the relay sets `from` and `kind` (the sender's token kind); never stored |
 | 0x30 | `COMPACT_REQ` | R→C | `{doc, id, reports: [{device, vv}]}` (§11) |
 | 0x31 | `COMPACT_PUT` | C→R | `{doc, id, snap}`: a snapshot record, or empty to decline (§11) |
+| 0x40 | `PROPOSE` | C→R | `{doc, fork, data}`: ask to merge a fork (§12) |
+| 0x41 | `PROPOSAL` | R→C | `{doc, fork, from, kind, data, state, by?}` (§12) |
+| 0x42 | `RESOLVE` | C→R | `{doc, fork, state}`: `accepted` or `rejected` (§12) |
 | 0x7F | `ERROR` | R→C | `{code, msg, doc?, seq?}` |
 
-Reserved for later phases: `PROPOSE`/`PROPOSAL` (0x40/0x41, phase 5).
 
 ## 5. Envelope
 
@@ -103,7 +106,7 @@ R → ACK to the sender; BROADCAST to other subscribers
 ```
 
 - The relay serializes appends per document and queues every frame for that document under one lock. So **each connection receives SYNC, BROADCAST and ACK in log order**.
-- Clients must subscribe before sending `UPDATE` or `PRESENCE` (`4403` otherwise).
+- Clients must subscribe before sending `UPDATE` or `PRESENCE` (`4403` otherwise). `UPDATE` to a main document needs `write:main`; to a fork, `fork` or `write:main` (§12).
 - **Retransmits:** after a reconnect the client rebuilds the envelopes of unacknowledged updates. Their `prev_hash` and `vv` may differ from the first attempt. If `(doc, device, seq)` is already stored with the same `ct`, the relay re-sends the original `ACK` and does not broadcast again. The same `seq` with a different `ct` gets `4409`.
 - A client that receives one of its own envelopes in `SYNC` (because the `ACK` was lost) drops it from its outbox.
 
@@ -141,6 +144,7 @@ Each failure stops syncing the document with that error kind. Entries verified b
 | Frame size | 1 MiB | close `4413` |
 | `COMPACT_PUT` frame | 16 MiB | close `4413` |
 | `REPORT` body | 4 KiB | `ERROR 4413` |
+| `PROPOSE` data | 64 KiB | `ERROR 4413` |
 | Updates per connection | 50/s sustained, burst 1,000 | `ERROR 4429 {seq}`; not stored; the client retries after ~1 s |
 | Presence per connection | 20/s | dropped |
 | Subscribed docs per connection | 500 | `ERROR 4429` |
@@ -188,7 +192,28 @@ The relay cannot read documents, so a client builds the compacted state and the 
 - **Client checks** on a snapshot: the signature and sizes (`signature`), a known epoch (`key`), decryption (`crypto`), `upto` above the cursor (`chain`). A client that has history also checks that the snapshot covers its safe version; otherwise the snapshot drops edits it saw (**snapshot**, threat model T10). A non-empty document imports only the updates the snapshot holds beyond its own version.
 - **Eviction.** If a client's safe version does not cover `root`, its queued edits depend on history that no longer exists. It stops the document with kind **evicted** and keeps its local data. v0.4 does not rebase the edits.
 
+## 12. Agents, forks and proposals
+
+AI agents are collaborators that never change a document directly (ADR-0005).
+
+- **Agent tokens.** A token with `kind: "agent"` is never allowed `write:main`, even with `admin`. Typical grants are `read` and `fork`.
+- **Forks.** `<doc>~<name>` is a fork of `doc`. It is an ordinary document with its own log, chain, compaction and audit. It is encrypted with `doc`'s keys under its own id (the AD names the fork). A grant for `doc` covers its forks. Writing to a fork needs `fork` or `write:main`. A new fork starts from the author's local copy of `doc`. That base state is not sent to the fork's log; only edits made on the fork are.
+- **PROPOSE.** A client subscribed to `doc` that can write the fork sends `PROPOSE {doc, fork, data}`. `data = CBOR{key, nonce, ct}`: XChaCha20-Poly1305 under the current epoch with a random nonce and `AD = CBOR{doc, fork, from, key, t: "proposal"}`. The plaintext is `CBOR{title, summary, base}`, where `base` is the fork's base version. The relay stores `(doc, fork, device, kind, data, state, by)`. Only the original proposer can update an open proposal (`4403`). A resolved fork cannot be proposed again (`4409`): propose from a new fork.
+- **PROPOSAL.** The relay sends it to every subscriber of `doc`, the proposer included, when a proposal opens or changes. After each `SUBSCRIBE` catch-up it also sends every open proposal. Clients drop proposals that do not decrypt.
+- **Review.** A reviewer opens the fork the same way (its local copy of `doc`, plus the fork's log), so the preview follows the agent's edits live. The merged state is `doc` plus the fork's operations, a three-way CRDT merge if `doc` moved on.
+- **Accept.** The reviewer imports the fork's operations and sends them as its own signed `UPDATE` to `doc`, then sends `RESOLVE {doc, fork, state: "accepted"}`. **Reject** sends `RESOLVE` with `rejected` and nothing else. `RESOLVE` needs `write:main` (`4403`). A `RESOLVE` for a proposal that is already resolved gets the current `PROPOSAL` back, not an error.
+- **The verdict is advisory.** The relay asserts `state` and `by`. The document's content is decided only by the signed log: an accepted proposal that nobody merged changes nothing.
+- **Pinning.** Until the verdict, the proposer includes the fork's `base` in its `REPORT` (the minimum of its safe version and its pins). Compaction then keeps the history the fork's operations depend on (§11).
+
 ## Changelog
+
+- **v0.5 (2026-12-23):** agents on forks (ADR-0005).
+  1. Fork ids `<doc>~<name>`; main ids may not contain `~`. A grant for a document covers its forks.
+  2. Agent tokens never get `write:main`. Fork writes need `fork` or `write:main`.
+  3. `PROPOSE` (0x40), `PROPOSAL` (0x41), `RESOLVE` (0x42); encrypted proposal data.
+  4. `PRESENCE` carries the sender's `kind`, set by the relay.
+  5. §12; fork bases are pinned through `REPORT`.
+
 
 - **v0.4 (2026-12-23):** fleet-aware compaction (ADR-0004).
   1. Envelope gains `prev_pos`; the fork check compares the hash at that exact position. The relay checks it too (`4422`).
@@ -224,5 +249,7 @@ The relay cannot read documents, so a client builds the compacted state and the 
 
 - Should `vv` in the envelope be sent only every N updates, to reduce metadata leakage? Kept in v0.4: `REPORT` already reveals versions to the relay.
 - Rebase evicted edits onto the snapshot instead of halting?
+- Should a merge envelope name the proposal it accepts, so the audit log links them?
+- Partial merges (cherry-picking parts of a fork)?
 - Should the relay store sealed keyrings (a key directory), so invites need no side channel?
 - Partial sync (phase 6): what is the `SUBSCRIBE` shape for collections and windows?

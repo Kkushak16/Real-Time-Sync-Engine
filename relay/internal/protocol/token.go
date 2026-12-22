@@ -68,8 +68,20 @@ func MintToken(root ed25519.PrivateKey, c Claims) ([]byte, error) {
 
 // Allows reports whether the claims grant capability on doc.
 func (c *Claims) Allows(capability, doc string) bool {
+	if capability == "write:main" && c.Kind == "agent" {
+		return false // agents write only to forks (ADR-0005), even with an admin token
+	}
 	if !slices.Contains(c.Can, capability) && !slices.Contains(c.Can, "admin") {
 		return false
 	}
-	return slices.Contains(c.Docs, "*") || slices.Contains(c.Docs, doc)
+	main := MainDoc(doc) // a fork is covered by its document's grant
+	return slices.Contains(c.Docs, "*") || slices.Contains(c.Docs, main)
+}
+
+// CanWrite: a main document needs write:main; a fork needs fork or write:main on its document.
+func (c *Claims) CanWrite(doc string) bool {
+	if MainDoc(doc) != doc {
+		return c.Allows("fork", doc) || c.Allows("write:main", doc)
+	}
+	return c.Allows("write:main", doc)
 }

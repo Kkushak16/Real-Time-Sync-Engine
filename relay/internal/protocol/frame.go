@@ -26,6 +26,9 @@ const (
 	TypePresence    byte = 0x20
 	TypeCompactReq  byte = 0x30
 	TypeCompactPut  byte = 0x31
+	TypePropose     byte = 0x40
+	TypeProposal    byte = 0x41
+	TypeResolve     byte = 0x42
 	TypeError       byte = 0x7F
 )
 

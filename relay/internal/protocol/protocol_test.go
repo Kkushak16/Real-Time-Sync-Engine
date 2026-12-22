@@ -275,3 +275,19 @@ func FuzzDecode(f *testing.F) {
 		_, _ = VerifyToken(body, seedKey(1).Public().(ed25519.PublicKey), time.Now())
 	})
 }
+
+func TestForkIDsAndCapabilities(t *testing.T) {
+	for id, ok := range map[string]bool{"d": true, "d~a": true, "d~": false, "~a": false, "d~a~b": false} {
+		if (ValidDocID(id) == nil) != ok {
+			t.Errorf("ValidDocID(%q) ok=%v", id, !ok)
+		}
+	}
+	agent := Claims{Kind: "agent", Docs: []string{"d"}, Can: []string{"admin"}}
+	human := Claims{Kind: "human", Docs: []string{"d"}, Can: []string{"read", "write:main"}}
+	switch {
+	case agent.CanWrite("d"), !agent.CanWrite("d~a"), !agent.Allows("read", "d~a"):
+		t.Error("agent: forks only, even with admin")
+	case !human.CanWrite("d"), !human.CanWrite("d~a"), human.CanWrite("e~a"):
+		t.Error("human: a doc grant covers its forks and nothing else")
+	}
+}

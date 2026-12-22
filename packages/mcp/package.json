@@ -1,0 +1,31 @@
+{
+  "name": "@rtse/mcp",
+  "version": "0.1.0",
+  "description": "MCP server: lets an AI agent read a Real-Time Sync Engine document and propose edits on a fork",
+  "type": "module",
+  "bin": {
+    "rtse-mcp": "dist/main.js"
+  },
+  "main": "dist/server.js",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@rtse/sdk": "*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

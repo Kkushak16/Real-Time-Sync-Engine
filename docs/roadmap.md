@@ -86,10 +86,21 @@ Week estimates assume part-time work. They are guesses, not measurements.
 
 ## Phase 5 checklist
 
-- [ ] Agent identity: `kind: "agent"` tokens scoped to `fork` (ADR-0005)
-- [ ] Fork-only writes: agents write to a branch of a document, never to `main`
-- [ ] Diff, review and merge API in the SDK; `PROPOSE` / `PROPOSAL` (0x40/0x41)
-- [ ] Agent presence (who is editing, on which fork)
-- [ ] MCP server so Claude can read and propose edits
-- [ ] Forks pin their base version against compaction until merged or rejected
-- [ ] Exit test: Claude edits a document through MCP; a human accepts or rejects the live diff
+- [x] Agent identity: `kind: "agent"` tokens; the relay never grants them `write:main` (ADR-0005)
+- [x] Forks as ordinary documents (`<doc>~<name>`): own log, chain, encryption, compaction, audit
+- [x] `PROPOSE` / `PROPOSAL` / `RESOLVE` (0x40–0x42); encrypted title, summary and base
+- [x] SDK: `openFork`, `previewMerge` (live three-way result + Loro diff), `Replica.merge`, `RelayConnection.propose/resolve/pin`
+- [x] Agent presence: the relay labels presence with the sender's kind
+- [x] Forks pin their base against compaction until the verdict (mutation-tested)
+- [x] MCP server (`packages/mcp`): `read_document`, `propose_edit`, `list_proposals`, `wait_for_review`
+- [x] Review panel in the notes demo: live diff, Accept / Reject
+- [x] Exit test: a real Claude proposed through MCP; a human accepted the live diff in the browser
+- [x] Spec v0.5, threat model v0.5, ADR-0005 implementation notes
+
+## Phase 6 checklist
+
+- [ ] Document collections: a workspace index of documents a member can see
+- [ ] Subscriptions by collection, with HMAC-tagged ids so the relay doesn't learn titles or structure
+- [ ] Recency windows: sync only the N most recent documents; fetch others on demand
+- [ ] `SUBSCRIBE` shape for collections and windows (spec open question)
+- [ ] Exit test: a 10k-document workspace syncs only a 50-document window; convergence holds

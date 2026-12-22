@@ -40,7 +40,11 @@ func Open(path string) (*Store, error) {
 			doc TEXT PRIMARY KEY, upto INTEGER NOT NULL, hash BLOB NOT NULL, root BLOB NOT NULL, rec BLOB NOT NULL);
 		CREATE TABLE IF NOT EXISTS reports (
 			doc TEXT NOT NULL, device BLOB NOT NULL, vv BLOB NOT NULL, seen INTEGER NOT NULL,
-			PRIMARY KEY (doc, device));`)
+			PRIMARY KEY (doc, device));
+		CREATE TABLE IF NOT EXISTS proposals (
+			doc TEXT NOT NULL, fork TEXT NOT NULL, device BLOB NOT NULL, kind TEXT NOT NULL,
+			data BLOB NOT NULL, state TEXT NOT NULL, by BLOB, at INTEGER NOT NULL,
+			PRIMARY KEY (doc, fork));`)
 	if err == nil {
 		// Phase 4 columns: ct_hash keeps retransmit dedup working after env is pruned; at drives age-based compaction.
 		for _, col := range []string{"ct_hash BLOB", "at INTEGER NOT NULL DEFAULT 0"} {
@@ -242,4 +246,53 @@ func (s *Store) OldestSince(doc string, pos uint64) (time.Time, bool, error) {
 		return time.Time{}, false, err
 	}
 	return time.Unix(at.Int64, 0), true, nil
+}
+
+// Proposal is a stored merge proposal (spec §12).
+type Proposal struct {
+	Fork, Kind, State string
+	Device, Data, By  []byte
+}
+
+// GetProposal returns the proposal for fork (ok=false if none).
+func (s *Store) GetProposal(doc, fork string) (Proposal, bool, error) {
+	p := Proposal{Fork: fork}
+	err := s.db.QueryRow(`SELECT device, kind, data, state, by FROM proposals WHERE doc = ? AND fork = ?`, doc, fork).
+		Scan(&p.Device, &p.Kind, &p.Data, &p.State, &p.By)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, false, nil
+	}
+	return p, err == nil, err
+}
+
+// PutProposal opens a proposal, or replaces the data of an open one.
+func (s *Store) PutProposal(doc string, p Proposal, at time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO proposals (doc, fork, device, kind, data, state, at) VALUES (?, ?, ?, ?, ?, 'open', ?)
+		ON CONFLICT (doc, fork) DO UPDATE SET data = excluded.data, at = excluded.at`,
+		doc, p.Fork, p.Device, p.Kind, p.Data, at.UnixNano())
+	return err
+}
+
+// ResolveProposal records the decision on an open proposal.
+func (s *Store) ResolveProposal(doc, fork, state string, by []byte) error {
+	_, err := s.db.Exec(`UPDATE proposals SET state = ?, by = ? WHERE doc = ? AND fork = ? AND state = 'open'`, state, by, doc, fork)
+	return err
+}
+
+// OpenProposals lists doc's open proposals, oldest first.
+func (s *Store) OpenProposals(doc string) ([]Proposal, error) {
+	rows, err := s.db.Query(`SELECT fork, device, kind, data, state FROM proposals WHERE doc = ? AND state = 'open' ORDER BY at`, doc)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Proposal
+	for rows.Next() {
+		var p Proposal
+		if err := rows.Scan(&p.Fork, &p.Device, &p.Kind, &p.Data, &p.State); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }

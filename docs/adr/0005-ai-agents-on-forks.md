@@ -26,3 +26,17 @@ AI agents increasingly edit shared documents. Giving an agent the same write acc
 - (+) This is new: no current sync engine treats agents as first-class principals.
 - (−) Merging becomes harder when `main` moves while the fork is open. CRDT merge always succeeds, but the result may not be what either side meant. The review UI should show a three-way view.
 - (−) Holding a document key means the agent's host can read the document. That is inherent, and it must be stated plainly in the UI.
+
+## Implementation (v0.5, 2026-12-23)
+
+Built in phase 5. Differences from the plan above:
+
+1. **Forks are ordinary documents named `<doc>~<name>`.** They reuse the whole stack: log, hash chain, signatures, encryption (the document's keys under the fork's id), compaction, audit. The relay needs only an id rule and a capability rule. A new fork starts from the author's local copy; that base is never sent to the fork's log.
+2. **The relay enforces agent scope.** `kind: "agent"` tokens never get `write:main`, even with `admin`. A fork write needs `fork` or `write:main` on its document.
+3. **Proposals are relay-stored, encrypted metadata** (`PROPOSE` / `PROPOSAL` / `RESOLVE`). The title, summary and base version are readable only by members. The verdict is advisory: the content is decided by the reviewer's signed merge in the log.
+4. **Merge = `Replica.merge(update)`:** the reviewer imports the fork's operations and sends them as its own update. The agent's operations keep the agent's Loro peer id; the log entry is signed by the human.
+5. **Forks pin their base through the compaction reports** (§11): the proposer reports the minimum of its safe version and its pins until the verdict. An abandoned fork stops pinning after `max-offline`.
+6. **MCP server (`packages/mcp`)** has four tools: `read_document`, `propose_edit` (find/replace edits on a new fork, then propose), `list_proposals`, `wait_for_review`. Forking, editing and proposing are one tool, so an agent cannot leave half-made forks behind. Presence is sent automatically.
+7. **Deferred:** cherry-pick (partial merge), a three-way view in the UI (the preview shows the merged result as a diff against main), a merge envelope that names its proposal, sealed key delivery to agents (the MCP server takes the key from its environment).
+
+Exit test: a real Claude (Claude Code, headless) read the notes demo through the MCP server and proposed a spelling fix. A human previewed the live diff in the browser and accepted it. `relay audit` verified both logs, and the relay database held no plaintext.
