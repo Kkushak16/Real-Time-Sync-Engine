@@ -22,7 +22,10 @@ const (
 	TypeBroadcast   byte = 0x13
 	TypeAck         byte = 0x14
 	TypeUnsubscribe byte = 0x15
+	TypeReport      byte = 0x16
 	TypePresence    byte = 0x20
+	TypeCompactReq  byte = 0x30
+	TypeCompactPut  byte = 0x31
 	TypeError       byte = 0x7F
 )
 

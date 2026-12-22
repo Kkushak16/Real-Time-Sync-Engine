@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import { Replica } from "../src/replica.js";
 import { MemoryStorage } from "../src/storage/memory.js";
 import { RelayConnection, RelayError, type RelayStatus } from "../src/relay.js";
@@ -51,9 +52,9 @@ afterAll(() => {
   }
 });
 
-async function startRelay(opts: { addr?: string; db?: string; rootPub?: Uint8Array } = {}) {
+async function startRelay(opts: { addr?: string; db?: string; rootPub?: Uint8Array; args?: string[] } = {}) {
   const db = opts.db ?? join(dir, `${randomUUID()}.db`);
-  const p = spawn(relayBin, ["serve", "-addr", opts.addr ?? "127.0.0.1:0", "-db", db, "-root-pub", toHex(opts.rootPub ?? root.publicKey)]);
+  const p = spawn(relayBin, ["serve", "-addr", opts.addr ?? "127.0.0.1:0", "-db", db, "-root-pub", toHex(opts.rootPub ?? root.publicKey), ...(opts.args ?? [])]);
   procs.add(p);
   const addr = await new Promise<string>((ok, fail) => {
     createInterface({ input: p.stdout! }).on("line", (l) => l.startsWith("READY ") && ok(l.slice(6)));
@@ -297,5 +298,81 @@ describe.skipIf(!hasGo)("RelayConnection against the Go relay", () => {
     b.relay.detach(doc);
     await b.relay.attach(b.replica, b.keys);
     await waitFor(() => text(b.replica) === "one two", "b resumes with epoch 2");
+  });
+});
+
+describe.skipIf(!hasGo)("fleet-aware compaction (spec §11)", () => {
+  const audit = (db: string) => execFileSync(relayBin, ["audit", "-db", db], { encoding: "utf8" });
+  const compacted = (db: string) => Number(/\((\d+) compacted\)/.exec(audit(db))?.[1] ?? 0);
+  const isShallow = (r: Replica) => r.doc.loro.isShallow();
+
+  /** b syncs and reports, then goes offline and edits; returns b's storage and identity to come back with. */
+  const reported = (db: string, doc: string, pub: Uint8Array) => {
+    const d = new DatabaseSync(db, { readOnly: true });
+    try { return d.prepare("SELECT 1 FROM reports WHERE doc = ? AND device = ?").get(doc, pub) !== undefined; }
+    finally { d.close(); }
+  };
+
+  async function offlineDevice(url: string, db: string, doc: string) {
+    const storage = new MemoryStorage();
+    const dev = await device();
+    const keys = ringFor(doc);
+    const b = await client(url, doc, { storage, dev, keys });
+    await waitFor(() => b.relay.status === "online" && text(b.replica).length > 0, "b synced");
+    await waitFor(() => reported(db, doc, dev.pub), "b's REPORT reaches the relay");
+    await b.relay.close();
+    type(b.replica, " [b offline]");
+    await b.replica.flush();
+    await b.replica.close();
+    return { storage, dev, keys };
+  }
+
+  it("a new device starts from the snapshot; the relay's log is pruned and still audits", async () => {
+    const r = await startRelay({ args: ["-compact-every", "5"] });
+    const doc = randomUUID();
+    const a = await client(r.url, doc);
+    for (const ch of "abcdefgh") type(a.replica, ch);
+    await waitFor(async () => (await drained(a.replica)()) && compacted(r.db) > 0, "compaction");
+    const c = await client(r.url, doc);
+    await waitFor(() => text(c.replica) === "abcdefgh", "c from snapshot");
+    expect(isShallow(c.replica)).toBe(true); // it never downloaded the pruned history
+    type(c.replica, "!");
+    await waitFor(() => text(a.replica) === "abcdefgh!", "c writes on top");
+    expect(a.errors).toEqual([]);
+    expect(c.errors).toEqual([]);
+  });
+
+  it("an offline device holds compaction back, so its queued edit still merges", async () => {
+    const r = await startRelay({ args: ["-compact-every", "5"] });
+    const doc = randomUUID();
+    const a = await client(r.url, doc);
+    type(a.replica, "start");
+    await waitFor(drained(a.replica), "start on the relay"); // so b's first SYNC, and its REPORT, include it
+    const b = await offlineDevice(r.url, r.db, doc);
+    for (const ch of "12345678") type(a.replica, ch);
+    await waitFor(async () => (await drained(a.replica)()) && compacted(r.db) > 0, "compaction while b is away");
+
+    const back = await client(r.url, doc, b); // b returns: behind the snapshot, with a queued edit
+    await waitFor(() => text(a.replica).includes("[b offline]"), "a gets b's offline edit");
+    await waitFor(() => text(back.replica) === text(a.replica), "b converges");
+    expect(back.errors).toEqual([]);
+    expect(a.errors).toEqual([]);
+  });
+
+  it("a device offline longer than max-offline is evicted: it stops, keeping its local edits", async () => {
+    const r = await startRelay({ args: ["-compact-every", "5", "-max-offline", "1s"] });
+    const doc = randomUUID();
+    const a = await client(r.url, doc);
+    type(a.replica, "start");
+    await waitFor(drained(a.replica), "start on the relay"); // so b's first SYNC, and its REPORT, include it
+    const b = await offlineDevice(r.url, r.db, doc);
+    await new Promise((res) => setTimeout(res, 2500)); // b's report ages out
+    for (const ch of "12345678") type(a.replica, ch);
+    await waitFor(async () => (await drained(a.replica)()) && compacted(r.db) > 0, "compaction without b");
+
+    const back = await client(r.url, doc, b);
+    await waitFor(() => back.errors.some((e) => (e as RelayError).kind === "evicted"), "evicted");
+    expect(text(back.replica)).toContain("[b offline]"); // nothing lost locally
+    expect(text(a.replica)).not.toContain("[b offline]"); // and nothing unmergeable was sent
   });
 });

@@ -32,8 +32,16 @@ type Config struct {
 	SendQueue        int     // frames buffered per connection before it is dropped as too slow
 	HandshakeTimeout time.Duration
 	SyncBatchBytes   int // split catch-up into SYNC frames of about this size
-	Now              func() time.Time
-	Log              *slog.Logger
+	// Compaction (spec §11). CompactEvery: ask for a snapshot once this many entries follow the last
+	// one (default 1000; negative disables). CompactAge: also when the oldest such entry is this old
+	// (retention; 0 = off). MaxOffline: reports older than this are left out (those replicas get evicted).
+	CompactEvery   int
+	CompactAge     time.Duration
+	MaxOffline     time.Duration
+	CompactTimeout time.Duration // a request without a COMPACT_PUT by then is reissued
+	MaxSnapshot    int           // bytes; COMPACT_PUT frames may exceed MaxFrame up to this
+	Now            func() time.Time
+	Log            *slog.Logger
 }
 
 func (c *Config) defaults() {
@@ -59,6 +67,14 @@ func (c *Config) defaults() {
 	if c.HandshakeTimeout == 0 {
 		c.HandshakeTimeout = 10 * time.Second
 	}
+	set(&c.CompactEvery, 1000)
+	set(&c.MaxSnapshot, 16<<20)
+	if c.MaxOffline == 0 {
+		c.MaxOffline = 30 * 24 * time.Hour
+	}
+	if c.CompactTimeout == 0 {
+		c.CompactTimeout = time.Minute
+	}
 	if c.Now == nil {
 		c.Now = time.Now
 	}
@@ -79,6 +95,7 @@ type Server struct {
 type docHub struct {
 	mu   sync.Mutex
 	subs map[*conn]struct{}
+	req  *compactReq // outstanding compaction request, if any
 }
 
 func New(st *store.Store, cfg Config) *Server {
@@ -106,7 +123,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	ws.SetReadLimit(int64(2*s.cfg.MaxFrame) + 5) // frames between 1x and 2x get a clean 4413 below
+	ws.SetReadLimit(int64(max(2*s.cfg.MaxFrame, s.cfg.MaxSnapshot+64<<10)) + 5) // oversized frames get a clean 4413 below
 	c := &conn{
 		srv: s, ws: ws,
 		send:     make(chan []byte, s.cfg.SendQueue),
@@ -143,7 +160,7 @@ func (c *conn) run(ctx context.Context) {
 		if err != nil {
 			return
 		}
-		if len(frame) > c.srv.cfg.MaxFrame+5 {
+		if len(frame) > c.srv.cfg.MaxFrame+5 && (frame[0] != protocol.TypeCompactPut || len(frame) > c.srv.cfg.MaxSnapshot+64<<10) {
 			c.close(protocol.CodeTooLarge, "frame too large")
 			return
 		}
@@ -259,6 +276,16 @@ func (c *conn) handle(typ byte, body []byte) {
 		if err = protocol.Unmarshal(body, &m); err == nil {
 			c.presenceMsg(m)
 		}
+	case protocol.TypeReport:
+		var m protocol.Report
+		if err = protocol.Unmarshal(body, &m); err == nil {
+			c.report(m)
+		}
+	case protocol.TypeCompactPut:
+		var m protocol.CompactPut
+		if err = protocol.Unmarshal(body, &m); err == nil {
+			c.compactPut(m)
+		}
 	default:
 		c.fail(protocol.CodeMalformed, "unknown message type", "", 0)
 	}
@@ -296,6 +323,19 @@ func (c *conn) subscribe(m protocol.Subscribe) {
 			after = m.Pos
 		}
 	}
+	// Entries up to a snapshot's upto are pruned: a client behind it gets the snapshot instead.
+	snap, hasSnap, err := c.srv.store.Snapshot(m.Doc)
+	if err != nil {
+		c.fail(protocol.CodeMalformed, "storage error", m.Doc, 0)
+		return
+	}
+	var firstSnap, firstRoot []byte
+	if hasSnap {
+		firstRoot = snap.Root
+		if after < snap.Upto {
+			after, firstSnap = snap.Upto, snap.Rec
+		}
+	}
 	for {
 		entries, err := c.srv.store.Since(m.Doc, after, 10_000, c.srv.cfg.SyncBatchBytes)
 		if err != nil {
@@ -306,7 +346,8 @@ func (c *conn) subscribe(m protocol.Subscribe) {
 			after = entries[len(entries)-1].Pos
 		}
 		done := after >= head
-		c.enqueue(protocol.TypeSync, protocol.Sync{Doc: m.Doc, HeadPos: head, Entries: entries, Done: done})
+		c.enqueue(protocol.TypeSync, protocol.Sync{Doc: m.Doc, HeadPos: head, Entries: entries, Done: done, Snap: firstSnap, Root: firstRoot})
+		firstSnap, firstRoot = nil, nil
 		if done {
 			break
 		}
@@ -330,6 +371,8 @@ func (c *conn) update(m protocol.Update) {
 		c.fail(protocol.CodeMalformed, "envelope doc, device or seq invalid", m.Doc, env.Seq)
 	case protocol.VerifyEnvelope(&env) != nil:
 		c.fail(protocol.CodeMalformed, "envelope signature invalid", m.Doc, env.Seq) // log holds only signed entries
+	case !c.prevInLog(m.Doc, &env):
+		c.fail(protocol.CodeMalformed, "prev_pos/prev_hash is not an entry of this log", m.Doc, env.Seq)
 	case !c.updates.take():
 		c.fail(protocol.CodeRateLimited, "update rate exceeded", m.Doc, env.Seq)
 	default:
@@ -361,6 +404,16 @@ func (c *conn) append(doc string, seq uint64, ct, env []byte) {
 			other.enqueue(protocol.TypeBroadcast, b)
 		}
 	}
+	c.maybeCompact(doc, h, e.Pos)
+}
+
+// prevInLog: the author's view (prev_pos, prev_hash) must be the genesis or an entry of this log.
+func (c *conn) prevInLog(doc string, env *protocol.Envelope) bool {
+	if env.PrevPos == 0 {
+		return bytes.Equal(env.PrevHash, protocol.GenesisHash)
+	}
+	h, ok, err := c.srv.store.HashAt(doc, env.PrevPos)
+	return err == nil && ok && bytes.Equal(h, env.PrevHash)
 }
 
 func (c *conn) presenceMsg(m protocol.Presence) {

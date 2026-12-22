@@ -52,8 +52,8 @@ export interface Storage {
    */
   setCursor(docId: string, cursor: Cursor, links?: Cursor[]): Promise<void>;
 
-  /** Position of a verified chain hash in this doc's log, or null if this device never saw it. */
-  chainPos(docId: string, hash: Uint8Array): Promise<number | null>;
+  /** The verified chain hash at `pos`, or null if this device never saw that position (e.g. below a snapshot). */
+  chainHash(docId: string, pos: number): Promise<Uint8Array | null>;
 
   close(): Promise<void>;
 }

@@ -17,7 +17,6 @@ export class SqliteStorage implements Storage {
       CREATE TABLE IF NOT EXISTS seqs (doc TEXT PRIMARY KEY, last INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS cursors (doc TEXT PRIMARY KEY, pos INTEGER NOT NULL, hash BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS chain (doc TEXT NOT NULL, pos INTEGER NOT NULL, hash BLOB NOT NULL, PRIMARY KEY (doc, pos));
-      CREATE INDEX IF NOT EXISTS chain_hash ON chain (doc, hash);
     `);
   }
 
@@ -89,9 +88,9 @@ export class SqliteStorage implements Storage {
     });
   }
 
-  async chainPos(docId: string, hash: Uint8Array): Promise<number | null> {
-    const r = this.db.prepare("SELECT pos FROM chain WHERE doc = ? AND hash = ?").get(docId, hash) as { pos: number } | undefined;
-    return r?.pos ?? null;
+  async chainHash(docId: string, pos: number): Promise<Uint8Array | null> {
+    const r = this.db.prepare("SELECT hash FROM chain WHERE doc = ? AND pos = ?").get(docId, pos) as { hash: Uint8Array } | undefined;
+    return r ? new Uint8Array(r.hash) : null;
   }
 
   async close(): Promise<void> {

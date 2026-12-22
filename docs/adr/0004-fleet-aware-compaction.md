@@ -33,3 +33,15 @@ compaction:
 - (−) Compaction depends on a trusted client coming online.
 - (−) Evicting a stale replica forces a full resync and can surprise users. The SDK must report it.
 - Open: should the version history kept for review (ADR-0005) be exempt from compaction? Default for now: forks pin their base version until they are merged or rejected.
+
+## Implementation (v0.4, 2026-12-23)
+
+Built in phase 4. It differs from the plan above in these places:
+
+1. **Safe version, not document version.** A client reports the minimum of its document version and the start version of every queued update. The document version alone is not enough: a device that edits offline has a version that includes edits the others never saw. Its queue depends on the older version.
+2. **The compactor computes the root, not the relay.** The relay sends the stored reports in `COMPACT_REQ` and never decodes a version vector. The compactor replaces its own report with its fresh safe version and takes the minimum. The relay stays fully opaque.
+3. **No rebase on eviction.** An evicted client halts the document with kind `evicted` and keeps its local data. Rebasing its edits onto the snapshot is deferred. Loro cannot import an update whose dependencies predate a shallow root, and it cannot import a shallow snapshot into a non-empty document. The SDK works around the second limit by exporting from a temporary document.
+4. **Policy is relay-wide flags for now:** `-compact-every` (default 1,000 entries), `-compact-age` (retention; off by default), `-max-offline` (720h). Per-document policy is deferred.
+5. **Liveness rules found in testing.** A compactor with nothing to cut must say so (an empty `COMPACT_PUT`); otherwise the request blocks the document until it expires. Reports that arrive while a request is outstanding void it or mark it for a recheck. A PUT for a voided request is dropped without an error, so an honest client never halts because it lost a race.
+
+Measured trade-off: one lagging device holds history back. In the SDK test the snapshot that keeps a lagging device's base is about 2.6 times larger than the one that evicts it. Benchmarks: `docs/research/benchmarks.md`.

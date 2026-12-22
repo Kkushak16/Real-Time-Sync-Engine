@@ -98,8 +98,13 @@ export class Replica {
     return this.storage.setCursor(this.docId, c, links);
   }
 
-  chainPos(hash: Uint8Array): Promise<number | null> {
-    return this.storage.chainPos(this.docId, hash);
+  chainHash(pos: number): Promise<Uint8Array | null> {
+    return this.storage.chainHash(this.docId, pos);
+  }
+
+  /** Oldest version this replica's queued or future updates can depend on (spec §11). */
+  async safeVersion(): Promise<Uint8Array> {
+    return this.doc.safeVersion((await this.pending()).map((p) => p.update));
   }
 
   /** Called after each local commit is durable and queued (the relay connection flushes then). */

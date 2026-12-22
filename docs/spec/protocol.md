@@ -1,6 +1,6 @@
-# Sync Protocol v0.3
+# Sync Protocol v0.4
 
-Status: **frozen 2026-12-23 (v0.3).** Changes need a new version and a changelog entry. Implemented by `relay/` (Go) and `packages/sdk` (TypeScript). The two implementations are checked against shared test vectors in [`vectors.json`](vectors.json).
+Status: **frozen 2026-12-23 (v0.4).** Changes need a new version and a changelog entry. Implemented by `relay/` (Go) and `packages/sdk` (TypeScript). The two implementations are checked against shared test vectors in [`vectors.json`](vectors.json).
 
 ## 1. Transport
 
@@ -17,7 +17,7 @@ Status: **frozen 2026-12-23 (v0.3).** Changes need a new version and a changelog
 | `device` | Ed25519 public key, 32 bytes. Equals the token's `sub`. |
 | `seq` | u64 ≥ 1, unique per (`doc`, `device`). It is assigned in commit order, but may **arrive** out of order. |
 | `pos` | u64 ≥ 1, the relay's log position per document. Strictly increasing and never reused. |
-| `vv` | Loro version vector, encoded bytes. Opaque to the relay; used for compaction in phase 4. |
+| `vv` | Loro version vector, encoded bytes. Opaque to the relay; clients report it for compaction (§11). |
 | `key` | u32 ≥ 1, the document key epoch that encrypted `ct` (§10). |
 
 ## 3. Authentication
@@ -56,15 +56,18 @@ Any failure closes the connection with `4401`. Clients must not retry automatica
 | 0x03 | `HELLO_ACK` | C→R | `{sig}` |
 | 0x04 | `WELCOME` | R→C | `{device}` |
 | 0x10 | `SUBSCRIBE` | C→R | `{doc, vv, pos, hash}`: the client's cursor (`pos` 0 and empty `hash` if new) |
-| 0x11 | `SYNC` | R→C | `{doc, head_pos, entries: [{pos, hash, env}], done}` |
+| 0x11 | `SYNC` | R→C | `{doc, head_pos, entries: [{pos, hash, env}], done, snap?, root?}`: `snap` and `root` only in the first frame (§11) |
 | 0x12 | `UPDATE` | C→R | `{doc, env}` |
 | 0x13 | `BROADCAST` | R→C | `{doc, pos, hash, env}` |
 | 0x14 | `ACK` | R→C | `{doc, seq, pos, hash}` |
 | 0x15 | `UNSUBSCRIBE` | C→R | `{doc}` |
+| 0x16 | `REPORT` | C→R | `{doc, vv}`: the client's safe version (§11) |
 | 0x20 | `PRESENCE` | both | `{doc, data, from?}`: the relay sets `from`; never stored |
+| 0x30 | `COMPACT_REQ` | R→C | `{doc, id, reports: [{device, vv}]}` (§11) |
+| 0x31 | `COMPACT_PUT` | C→R | `{doc, id, snap}`: a snapshot record, or empty to decline (§11) |
 | 0x7F | `ERROR` | R→C | `{code, msg, doc?, seq?}` |
 
-Reserved for later phases: `COMPACT_REQ`/`COMPACT_PUT` (0x30/0x31, phase 4) and `PROPOSE`/`PROPOSAL` (0x40/0x41, phase 5).
+Reserved for later phases: `PROPOSE`/`PROPOSAL` (0x40/0x41, phase 5).
 
 ## 5. Envelope
 
@@ -73,17 +76,18 @@ env = CBOR {
   doc, device, seq,
   key,         # document key epoch (§10)
   vv,          # author's version vector at send time
-  prev_hash,   # hash of the last log entry the author had seen (genesis if none)
+  prev_pos,    # position of the last log entry the author had seen (0 if none)
+  prev_hash,   # that entry's hash (genesis if prev_pos is 0)
   nonce,       # 24 bytes (§10)
   ct,          # XChaCha20-Poly1305 ciphertext of the Loro update (§10)
   sig          # Ed25519, 64 bytes (below)
 }
 ```
 
-- **Signature:** `sig = Ed25519(device key, "rtse/env/v1" ‖ CBOR{doc, device, seq, key, vv, prev_hash, nonce, ct})`, canonically encoded. The prefix keeps it from being valid for anything else. Shared vector: `vectors.json` → `envelope`.
+- **Signature:** `sig = Ed25519(device key, "rtse/env/v1" ‖ CBOR{doc, device, seq, key, vv, prev_pos, prev_hash, nonce, ct})`, canonically encoded. The prefix keeps it from being valid for anything else. Shared vector: `vectors.json` → `envelope`.
 
 - **The envelope travels as its encoded bytes** (`env` is a CBOR byte string). The relay decodes it only to read `doc`, `device`, `seq` and `ct`, and it never re-encodes it.
-- The relay checks that `env.doc` equals the message's `doc`, `env.device` equals the token's `sub`, `seq ≥ 1`, the sizes (`nonce` 24, `sig` 64), and the signature. Otherwise it sends `4422`. So the log holds only signed entries, and anyone can verify it without document keys (`relay audit`: chain, signatures, `prev_hash` points to an earlier entry, seq uniqueness).
+- The relay checks that `env.doc` equals the message's `doc`, `env.device` equals the token's `sub`, `seq ≥ 1`, the sizes (`nonce` 24, `sig` 64), the signature, and that `prev_hash` is the log's hash at `prev_pos` (genesis for 0). Otherwise it sends `4422`. So the log holds only signed entries, and anyone can verify it without document keys (`relay audit`: chain, signatures, `prev_pos`/`prev_hash` match an earlier entry, seq uniqueness, the snapshot record).
 - **Hash chain:** `hash_pos = BLAKE2b-256(hash_{pos-1} ‖ env)` over those exact bytes. `hash_0` is 32 zero bytes.
 
 ## 6. Sync flow
@@ -117,7 +121,7 @@ For every `SYNC` entry, `BROADCAST` and `ACK`, the client checks that `pos` equa
 
 Then, for entries from other devices, in this order:
 1. **signature**: `sig` verifies for `env.device`.
-2. **fork**: `prev_hash` is genesis or a chain hash this client verified at a position below the entry's. The client stores every verified (pos, hash) with its cursor. An unknown `prev_hash` means the author saw a history this client was never shown: the relay forked the log.
+2. **fork**: `prev_pos` is below the entry's `pos`, and `prev_hash` equals the hash this client verified at `prev_pos` (genesis for 0). The client stores every verified (pos, hash). A mismatch means the author saw a history this client was never shown: the relay forked the log. A position this client never verified (below the snapshot it started from, §11) cannot be checked and is accepted.
 3. **key**: the client has the epoch `env.key`. If not, it stops the document until the key arrives (then the app re-attaches; progress before the entry is kept).
 4. **crypto**: `ct` decrypts and authenticates.
 
@@ -135,6 +139,8 @@ Each failure stops syncing the document with that error kind. Entries verified b
 | Limit | Default | When exceeded |
 |---|---|---|
 | Frame size | 1 MiB | close `4413` |
+| `COMPACT_PUT` frame | 16 MiB | close `4413` |
+| `REPORT` body | 4 KiB | `ERROR 4413` |
 | Updates per connection | 50/s sustained, burst 1,000 | `ERROR 4429 {seq}`; not stored; the client retries after ~1 s |
 | Presence per connection | 20/s | dropped |
 | Subscribed docs per connection | 500 | `ERROR 4429` |
@@ -161,7 +167,36 @@ Each failure stops syncing the document with that error kind. Entries verified b
 - **Recovery:** the same sealed box to an X25519 key derived from a 32-byte secret the user keeps (`boxKeyFromSeed`).
 - Key delivery is the application's job in v0.3 (invite links, stored recovery blobs). A relay key directory is deferred.
 
+## 11. Compaction
+
+The relay cannot read documents, so a client builds the compacted state and the relay only stores it (ADR-0004).
+
+- **Safe version.** A client's safe version is the oldest version it may still need to merge: the minimum of its document version and the start version of every queued, unacknowledged update. It only grows.
+- **REPORT.** A client sends `REPORT {doc, vv}` with its safe version after its first `SYNC` (before any `UPDATE`) and whenever that version changes, at most once a second. The relay stores `(doc, device, vv, seen)`. A report needs a subscription (`4403`) and fits in 4 KiB (`4413`).
+- **Trigger.** The relay asks for compaction when `head − upto ≥ compact-every` (default 1,000) or, when `compact-age` is set, when the oldest unpruned entry is older than that. Only one request per document is outstanding; it expires after 1 minute.
+- **COMPACT_REQ.** The relay sends `{doc, id, reports}` to one subscribed `write:main` client. `reports` lists every device seen within `max-offline` (default 30 days). Devices silent for longer are left out: they are **evicted**.
+- **The compactor** takes the minimum of its own fresh safe version and the other reports: that is the root. It builds a Loro shallow snapshot rooted there, so every listed device can still merge its queue. It answers `COMPACT_PUT {doc, id, snap}` with `upto` = its cursor `pos`. If there is nothing to cut, or on any error, it **declines** with an empty `snap`.
+- **Snapshot record:**
+  ```
+  snap = CBOR { doc, device, upto, hash, root, key, nonce, ct, sig }
+  ```
+  `hash` is the log's hash at `upto`; `root` is the encoded root version. `ct` is the snapshot under epoch `key` with a random 24-byte nonce and `AD = CBOR{doc, device, upto, key, t: "snapshot"}`. `sig = Ed25519(device key, "rtse/snap/v1" ‖ CBOR{every field but sig})`. Shared vector: `vectors.json` → `snapshot`.
+- **The relay checks** `write:main` and a subscription (`4403`), the record's doc, `device` = token `sub` and signature (`4422`), `upto ≤ head` (`4409`), and `hash` = its hash at `upto` (`4422`). A PUT whose request expired or was voided is dropped without an error, because an honest client can lose that race. A PUT that does not advance `upto` counts as a decline.
+- **Voiding.** A report from a device not in the outstanding request voids it, and the relay asks again. A newer report from a listed device marks it for a recheck: if the compactor then declines, the relay asks again at once.
+- **Pruning.** The relay stores the record and empties the envelope bytes of every entry at `pos ≤ upto`. It keeps each entry's `pos`, `hash`, `device`, `seq` and a hash of `ct`. So the chain still audits and retransmits are still recognised (§6).
+- **Sync after compaction.** The first `SYNC` frame carries `root`. A client whose cursor is below `upto` (including a new one) also gets `snap`, and entries continue from `upto + 1`.
+- **Client checks** on a snapshot: the signature and sizes (`signature`), a known epoch (`key`), decryption (`crypto`), `upto` above the cursor (`chain`). A client that has history also checks that the snapshot covers its safe version; otherwise the snapshot drops edits it saw (**snapshot**, threat model T10). A non-empty document imports only the updates the snapshot holds beyond its own version.
+- **Eviction.** If a client's safe version does not cover `root`, its queued edits depend on history that no longer exists. It stops the document with kind **evicted** and keeps its local data. v0.4 does not rebase the edits.
+
 ## Changelog
+
+- **v0.4 (2026-12-23):** fleet-aware compaction (ADR-0004).
+  1. Envelope gains `prev_pos`; the fork check compares the hash at that exact position. The relay checks it too (`4422`).
+  2. `REPORT` (0x16), `COMPACT_REQ` (0x30) and `COMPACT_PUT` (0x31); signed snapshot records (`"rtse/snap/v1"`).
+  3. `SYNC` gains `snap` and `root`. The relay prunes envelope bytes below a snapshot, and keeps hashes.
+  4. Client halt kinds `evicted` and `snapshot` (§11).
+  5. §11 compaction; shared vector for snapshot signing.
+
 
 - **v0.3 (2026-12-23):** end-to-end encryption (ADR-0008).
   1. Envelope gains `key` (epoch); `nonce` (24 B), `ct` (ciphertext) and `sig` (64 B) are mandatory.
@@ -187,6 +222,7 @@ Each failure stops syncing the document with that error kind. Entries verified b
 
 ## Open questions
 
-- Should `vv` in the envelope be sent only every N updates, to reduce metadata leakage? Decide in phase 4.
+- Should `vv` in the envelope be sent only every N updates, to reduce metadata leakage? Kept in v0.4: `REPORT` already reveals versions to the relay.
+- Rebase evicted edits onto the snapshot instead of halting?
 - Should the relay store sealed keyrings (a key directory), so invites need no side channel?
 - Partial sync (phase 6): what is the `SUBSCRIBE` shape for collections and windows?

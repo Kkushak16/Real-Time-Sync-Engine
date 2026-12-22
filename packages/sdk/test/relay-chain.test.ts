@@ -5,7 +5,7 @@ import { MemoryStorage } from "../src/storage/memory.js";
 import { CrdtDoc } from "../src/doc.js";
 import { RelayConnection, RelayError } from "../src/relay.js";
 import { generateDeviceKey, publicKeyBytes } from "../src/auth.js";
-import { encryptUpdate, Keyring, sealEnvelope } from "../src/crypto.js";
+import { encryptUpdate, Keyring, sealEnvelope, sealSnapshot } from "../src/crypto.js";
 import { chainHash, decode, decodeFrame, encode, encodeFrame, GENESIS, T, type Envelope } from "../src/protocol.js";
 
 type Script = (type: number, body: Record<string, unknown>, reply: (type: number, body: unknown) => void) => void;
@@ -43,12 +43,12 @@ const remote = (async () => {
 })();
 
 /** A real envelope from the remote member: encrypted with `o.ring`, signed, then optionally altered. */
-async function remoteEnv(seq: number, text: string, o: { ring?: Keyring; prev?: Uint8Array; alter?: (e: Envelope) => void } = {}) {
+async function remoteEnv(seq: number, text: string, o: { ring?: Keyring; prev?: [number, Uint8Array]; alter?: (e: Envelope) => void } = {}) {
   const { key, pub } = await remote;
   const d = new CrdtDoc();
   d.loro.getText("t").insert(0, text);
   d.commit();
-  const body = { doc: "d", device: pub, seq, ...encryptUpdate(o.ring ?? ring, pub, seq, d.exportSince()), vv: d.version(), prev_hash: o.prev ?? GENESIS };
+  const body = { doc: "d", device: pub, seq, ...encryptUpdate(o.ring ?? ring, pub, seq, d.exportSince()), vv: d.version(), prev_pos: o.prev?.[0] ?? 0, prev_hash: o.prev?.[1] ?? GENESIS };
   const env = decode<Envelope>(await sealEnvelope(key, body));
   o.alter?.(env);
   return encode(env);
@@ -69,11 +69,11 @@ const relayScript = (onSubscribe: Script, onUpdate?: Script): Script => (type, b
   else if (type === T.Update) onUpdate?.(type, body, reply);
 };
 
-async function run(script: Script, before?: (r: Replica) => void) {
+async function run(script: Script, before?: (r: Replica) => void | Promise<void>) {
   vi.stubGlobal("WebSocket", fakeWebSocket(script));
   const key = await generateDeviceKey();
   const replica = await Replica.open({ docId: "d", storage: new MemoryStorage(), channel: false });
-  before?.(replica);
+  await before?.(replica);
   const errors: unknown[] = [];
   const relay = new RelayConnection({
     url: "ws://fake", token: new Uint8Array([1]), deviceKey: key.privateKey,
@@ -165,24 +165,76 @@ describe("client verifies authors and encryption", () => {
     newer.rotate();
     const first = await remoteEnv(1, "old ");
     const firstHash = chainHash(GENESIS, first);
-    const replica = await expectHalt("key", first, await remoteEnv(2, "new", { ring: newer, prev: firstHash }));
+    const replica = await expectHalt("key", first, await remoteEnv(2, "new", { ring: newer, prev: [1, firstHash] }));
     expect(replica.doc.loro.getText("t").toString()).toBe("old ");
     expect((await replica.getCursor())?.pos).toBe(1); // resumes after entry 1 once the key arrives
   });
 
-  it("detects a forked log: an author's prev_hash that is not part of this device's history", async () => {
-    // The author wrote on top of an entry the relay showed only to them.
-    await expectHalt("fork", await remoteEnv(1, "x", { prev: new Uint8Array(32).fill(3) }));
+  it("detects a forked log: an author's view (prev_pos, prev_hash) that differs from this device's history", async () => {
+    // The author wrote on top of an entry 1 the relay showed only to them.
+    const e1 = await remoteEnv(1, "a");
+    await expectHalt("fork", e1, await remoteEnv(2, "x", { prev: [1, new Uint8Array(32).fill(3)] }));
+    await expectHalt("fork", await remoteEnv(1, "x", { prev: [0, new Uint8Array(32).fill(3)] })); // fake genesis
   });
 
   it("accepts prev_hash pointing at any earlier entry", async () => {
     const e1 = await remoteEnv(1, "a");
     const h1 = chainHash(GENESIS, e1);
-    const e2 = await remoteEnv(2, "b", { prev: h1 });
-    const e3 = await remoteEnv(3, "c", { prev: h1 }); // author lagged one entry behind: fine
+    const e2 = await remoteEnv(2, "b", { prev: [1, h1] });
+    const e3 = await remoteEnv(3, "c", { prev: [1, h1] }); // author lagged one entry behind: fine
     const { replica, relay, errors, until } = await run(serves(e1, e2, e3));
     await until(() => replica.doc.loro.getText("t").toString().length === 3);
     expect(errors).toEqual([]);
     await relay.close();
   });
 });
+
+describe("client checks compaction snapshots (spec §11, threat model T10)", () => {
+  /** A snapshot of `text` signed by the remote member, replacing entries 1..upto. */
+  async function snapshotOf(text: string, upto: number, alter?: (b: Uint8Array) => void) {
+    const { key, pub } = await remote;
+    const d = new CrdtDoc();
+    d.loro.getText("t").insert(0, text);
+    d.commit();
+    const snap = await sealSnapshot(ring, key, {
+      device: pub, upto, hash: new Uint8Array(32).fill(5), root: d.version(), data: d.loro.export({ mode: "snapshot" }),
+    });
+    alter?.(snap);
+    return snap;
+  }
+  const servesSnapshot = (snap: Uint8Array, upto: number) => relayScript((_, __, reply) =>
+    reply(T.Sync, { doc: "d", head_pos: upto, entries: [], done: true, snap }));
+
+  it("a new device starts from a valid snapshot", async () => {
+    const snap = await snapshotOf("from snapshot", 4);
+    const { replica, relay, errors, until } = await run(servesSnapshot(snap, 4));
+    await until(() => replica.doc.loro.getText("t").toString() === "from snapshot");
+    expect(errors).toEqual([]);
+    expect((await replica.getCursor())?.pos).toBe(4);
+    await relay.close();
+  });
+
+  it("rejects a snapshot with a forged signature", async () => {
+    const snap = await snapshotOf("x", 4, (b) => void (b[b.length - 1] ^= 1));
+    const { relay, errors, until } = await run(servesSnapshot(snap, 4));
+    await until(() => errors.length > 0);
+    expect((errors[0] as RelayError).kind).toBe("signature");
+    await relay.close();
+  });
+
+  it("rejects a snapshot that drops edits this device already saw in the log", async () => {
+    const snap = await snapshotOf("rewritten history", 4); // does not contain "seen"
+    const { replica, relay, errors, until } = await run(servesSnapshot(snap, 4), async (r) => {
+      const d = new CrdtDoc();
+      d.loro.getText("t").insert(0, "seen");
+      d.commit();
+      await r.applyRemote(d.exportSince()); // as if from log entry 1
+      await r.setCursor({ pos: 1, hash: new Uint8Array(32).fill(1) });
+    });
+    await until(() => errors.length > 0);
+    expect((errors[0] as RelayError).kind).toBe("snapshot");
+    expect(replica.doc.loro.getText("t").toString()).toBe("seen"); // untouched
+    await relay.close();
+  });
+});
+

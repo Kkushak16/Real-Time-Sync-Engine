@@ -115,6 +115,9 @@ type vectorFile struct {
 	Envelope struct {
 		DeviceSeed, Signing, Sig, Env string
 	} `json:"envelope"`
+	Snapshot struct {
+		Signing, Sig, Rec string
+	} `json:"snapshot"`
 }
 
 func buildVectors(t *testing.T) vectorFile {
@@ -149,7 +152,7 @@ func buildVectors(t *testing.T) vectorFile {
 	vf.Token.Token = hex.EncodeToString(tok)
 
 	e := Envelope{Doc: "d1", Device: dev.Public().(ed25519.PublicKey), Seq: 7, Key: 2, VV: []byte{1, 2},
-		PrevHash: GenesisHash, Nonce: bytes.Repeat([]byte{5}, NonceSize), Ct: []byte("ciphertext")}
+		PrevPos: 3, PrevHash: bytes.Repeat([]byte{6}, 32), Nonce: bytes.Repeat([]byte{5}, NonceSize), Ct: []byte("ciphertext")}
 	if err := SignEnvelope(&e, dev); err != nil {
 		t.Fatal(err)
 	}
@@ -159,6 +162,17 @@ func buildVectors(t *testing.T) vectorFile {
 	vf.Envelope.Signing = hex.EncodeToString(signing)
 	vf.Envelope.Sig = hex.EncodeToString(e.Sig)
 	vf.Envelope.Env = hex.EncodeToString(envBytes)
+
+	sn := SnapshotRecord{Doc: "d1", Device: dev.Public().(ed25519.PublicKey), Upto: 9, Hash: bytes.Repeat([]byte{8}, 32),
+		Root: []byte{1, 2, 3}, Key: 1, Nonce: bytes.Repeat([]byte{4}, NonceSize), Ct: []byte("snapshot ciphertext")}
+	if err := SignSnapshot(&sn, dev); err != nil {
+		t.Fatal(err)
+	}
+	snapSigning, _ := SnapshotSigningBytes(&sn)
+	rec, _ := Marshal(sn)
+	vf.Snapshot.Signing = hex.EncodeToString(snapSigning)
+	vf.Snapshot.Sig = hex.EncodeToString(sn.Sig)
+	vf.Snapshot.Rec = hex.EncodeToString(rec)
 	return vf
 }
 
@@ -202,16 +216,41 @@ func TestVerifyEnvelope(t *testing.T) {
 		t.Fatalf("valid envelope rejected: %v", err)
 	}
 	for name, mutate := range map[string]func(*Envelope){
-		"ct":     func(e *Envelope) { e.Ct = []byte("y") },
-		"seq":    func(e *Envelope) { e.Seq = 2 },
-		"key":    func(e *Envelope) { e.Key = 1 },
-		"prev":   func(e *Envelope) { e.PrevHash = []byte{1} },
-		"device": func(e *Envelope) { e.Device = seedKey(5).Public().(ed25519.PublicKey) },
-		"nonce":  func(e *Envelope) { e.Nonce = e.Nonce[:8] },
+		"ct":      func(e *Envelope) { e.Ct = []byte("y") },
+		"seq":     func(e *Envelope) { e.Seq = 2 },
+		"key":     func(e *Envelope) { e.Key = 1 },
+		"prev":    func(e *Envelope) { e.PrevHash = []byte{1} },
+		"prevpos": func(e *Envelope) { e.PrevPos = 4 },
+		"device":  func(e *Envelope) { e.Device = seedKey(5).Public().(ed25519.PublicKey) },
+		"nonce":   func(e *Envelope) { e.Nonce = e.Nonce[:8] },
 	} {
 		bad := e
 		mutate(&bad)
 		if VerifyEnvelope(&bad) == nil {
+			t.Errorf("changed %s still verifies", name)
+		}
+	}
+}
+
+func TestVerifySnapshot(t *testing.T) {
+	dev := seedKey(4)
+	r := SnapshotRecord{Doc: "d", Device: dev.Public().(ed25519.PublicKey), Upto: 3, Hash: make([]byte, 32), Root: []byte{1},
+		Key: 1, Nonce: make([]byte, NonceSize), Ct: []byte("x")}
+	if err := SignSnapshot(&r, dev); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifySnapshot(&r); err != nil {
+		t.Fatalf("valid snapshot rejected: %v", err)
+	}
+	for name, mutate := range map[string]func(*SnapshotRecord){
+		"upto": func(r *SnapshotRecord) { r.Upto = 4 },
+		"hash": func(r *SnapshotRecord) { r.Hash = bytes.Repeat([]byte{1}, 32) },
+		"root": func(r *SnapshotRecord) { r.Root = []byte{2} },
+		"ct":   func(r *SnapshotRecord) { r.Ct = []byte("y") },
+	} {
+		bad := r
+		mutate(&bad)
+		if VerifySnapshot(&bad) == nil {
 			t.Errorf("changed %s still verifies", name)
 		}
 	}
@@ -230,7 +269,7 @@ func FuzzDecode(f *testing.F) {
 		}
 		// Decoding untrusted bodies into every message type must never panic.
 		_ = typ
-		for _, v := range []any{&Hello{}, &Subscribe{}, &Update{}, &Presence{}, &Envelope{}, &Token{}, &Claims{}} {
+		for _, v := range []any{&Hello{}, &Subscribe{}, &Update{}, &Presence{}, &Envelope{}, &Token{}, &Claims{}, &Report{}, &CompactPut{}, &SnapshotRecord{}} {
 			_ = Unmarshal(body, v)
 		}
 		_, _ = VerifyToken(body, seedKey(1).Public().(ed25519.PublicKey), time.Now())

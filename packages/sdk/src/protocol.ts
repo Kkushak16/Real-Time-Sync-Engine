@@ -1,11 +1,11 @@
-// Wire format of docs/spec/protocol.md (v0.2): frames, message bodies, envelopes, hash chain.
+// Wire format of docs/spec/protocol.md (v0.4): frames, message bodies, envelopes, hash chain.
 import { Encoder } from "cbor-x";
 import { blake2b } from "@noble/hashes/blake2.js";
 
 export const T = {
   Hello: 0x01, Challenge: 0x02, HelloAck: 0x03, Welcome: 0x04,
-  Subscribe: 0x10, Sync: 0x11, Update: 0x12, Broadcast: 0x13, Ack: 0x14, Unsubscribe: 0x15,
-  Presence: 0x20, Error: 0x7f,
+  Subscribe: 0x10, Sync: 0x11, Update: 0x12, Broadcast: 0x13, Ack: 0x14, Unsubscribe: 0x15, Report: 0x16,
+  Presence: 0x20, CompactReq: 0x30, CompactPut: 0x31, Error: 0x7f,
 } as const;
 
 export const Code = {
@@ -13,13 +13,15 @@ export const Code = {
 } as const;
 
 export interface Entry { pos: number; hash: Uint8Array; env: Uint8Array }
-export interface SyncMsg { doc: string; head_pos: number; entries: Entry[] | null; done: boolean }
+/** `snap` (a snapshot record replacing entries up to its upto) and `root` come in the first frame only. */
+export interface SyncMsg { doc: string; head_pos: number; entries: Entry[] | null; done: boolean; snap?: Uint8Array; root?: Uint8Array }
+export interface CompactReqMsg { doc: string; id: Uint8Array; reports: { device: Uint8Array; vv: Uint8Array }[] | null }
 export interface AckMsg { doc: string; seq: number; pos: number; hash: Uint8Array }
 export interface BroadcastMsg { doc: string; pos: number; hash: Uint8Array; env: Uint8Array }
 export interface PresenceMsg { doc: string; from?: Uint8Array; data: Uint8Array }
 export interface ErrorMsg { code: number; msg: string; doc?: string; seq?: number }
 
-/** Signed and chained unit (spec §5). Phase 2: `ct` is the plaintext Loro update; nonce/sig empty. */
+/** Signed and chained unit (spec §5). `ct` is the encrypted Loro update. */
 export interface Envelope {
   doc: string;
   device: Uint8Array;
@@ -27,6 +29,8 @@ export interface Envelope {
   /** Document key epoch that encrypted ct. */
   key: number;
   vv: Uint8Array;
+  /** Position and hash of the last log entry the author had seen (0 and genesis if none). */
+  prev_pos: number;
   prev_hash: Uint8Array;
   nonce: Uint8Array;
   ct: Uint8Array;

@@ -7,8 +7,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/Kkushak16/Real-Time-Sync-Engine/relay/internal/protocol"
+	"golang.org/x/crypto/blake2b"
 	_ "modernc.org/sqlite"
 )
 
@@ -32,12 +35,30 @@ func Open(path string) (*Store, error) {
 			doc TEXT NOT NULL, pos INTEGER NOT NULL, hash BLOB NOT NULL,
 			device BLOB NOT NULL, seq INTEGER NOT NULL, env BLOB NOT NULL,
 			PRIMARY KEY (doc, pos));
-		CREATE UNIQUE INDEX IF NOT EXISTS log_device_seq ON log (doc, device, seq);`)
+		CREATE UNIQUE INDEX IF NOT EXISTS log_device_seq ON log (doc, device, seq);
+		CREATE TABLE IF NOT EXISTS snapshots (
+			doc TEXT PRIMARY KEY, upto INTEGER NOT NULL, hash BLOB NOT NULL, root BLOB NOT NULL, rec BLOB NOT NULL);
+		CREATE TABLE IF NOT EXISTS reports (
+			doc TEXT NOT NULL, device BLOB NOT NULL, vv BLOB NOT NULL, seen INTEGER NOT NULL,
+			PRIMARY KEY (doc, device));`)
+	if err == nil {
+		// Phase 4 columns: ct_hash keeps retransmit dedup working after env is pruned; at drives age-based compaction.
+		for _, col := range []string{"ct_hash BLOB", "at INTEGER NOT NULL DEFAULT 0"} {
+			if _, e := db.Exec("ALTER TABLE log ADD COLUMN " + col); e != nil && !strings.Contains(e.Error(), "duplicate column") {
+				err = e
+			}
+		}
+	}
 	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
 	return &Store{db: db}, nil
+}
+
+func ctHash(ct []byte) []byte {
+	h := blake2b.Sum256(ct)
+	return h[:]
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -74,12 +95,16 @@ func (s *Store) Append(doc string, device []byte, seq uint64, ct, env []byte) (e
 	defer tx.Rollback()
 
 	var oldPos uint64
-	var oldHash, oldEnv []byte
-	err = tx.QueryRow(`SELECT pos, hash, env FROM log WHERE doc = ? AND device = ? AND seq = ?`, doc, device, seq).Scan(&oldPos, &oldHash, &oldEnv)
+	var oldHash, oldEnv, oldCt []byte
+	err = tx.QueryRow(`SELECT pos, hash, env, ct_hash FROM log WHERE doc = ? AND device = ? AND seq = ?`, doc, device, seq).Scan(&oldPos, &oldHash, &oldEnv, &oldCt)
 	switch {
 	case err == nil:
-		var old protocol.Envelope
-		if protocol.Unmarshal(oldEnv, &old) == nil && bytes.Equal(old.Ct, ct) {
+		same := bytes.Equal(oldCt, ctHash(ct))
+		if oldCt == nil { // row from before phase 4
+			var old protocol.Envelope
+			same = protocol.Unmarshal(oldEnv, &old) == nil && bytes.Equal(old.Ct, ct)
+		}
+		if same {
 			return protocol.Entry{Pos: oldPos, Hash: oldHash, Env: oldEnv}, true, nil
 		}
 		return e, false, ErrSeq // same seq, different content
@@ -93,8 +118,8 @@ func (s *Store) Append(doc string, device []byte, seq uint64, ct, env []byte) (e
 		return e, false, err
 	}
 	e = protocol.Entry{Pos: prevPos + 1, Hash: protocol.ChainHash(prevHash, env), Env: env}
-	if _, err = tx.Exec(`INSERT INTO log (doc, pos, hash, device, seq, env) VALUES (?, ?, ?, ?, ?, ?)`,
-		doc, e.Pos, e.Hash, device, seq, env); err != nil {
+	if _, err = tx.Exec(`INSERT INTO log (doc, pos, hash, device, seq, env, ct_hash, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		doc, e.Pos, e.Hash, device, seq, env, ctHash(ct), time.Now().Unix()); err != nil {
 		return e, false, err
 	}
 	return e, false, tx.Commit()
@@ -138,4 +163,83 @@ func (s *Store) Since(doc string, after uint64, limit, maxBytes int) ([]protocol
 		}
 	}
 	return out, rows.Err()
+}
+
+// Snapshot is the stored compaction snapshot of a doc (spec §11).
+type Snapshot struct {
+	Upto uint64
+	Hash []byte
+	Root []byte
+	Rec  []byte // encoded protocol.SnapshotRecord
+}
+
+// Snapshot returns doc's current snapshot, if any.
+func (s *Store) Snapshot(doc string) (Snapshot, bool, error) {
+	var sn Snapshot
+	err := s.db.QueryRow(`SELECT upto, hash, root, rec FROM snapshots WHERE doc = ?`, doc).Scan(&sn.Upto, &sn.Hash, &sn.Root, &sn.Rec)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sn, false, nil
+	}
+	return sn, err == nil, err
+}
+
+// PutSnapshot stores sn and prunes the envelopes it covers (pos <= sn.Upto). Positions, hashes,
+// devices, seqs and ct hashes stay, so the chain and retransmit dedup still work.
+// Callers check sn.Hash against the log and serialize per doc.
+func (s *Store) PutSnapshot(doc string, sn Snapshot) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`INSERT INTO snapshots (doc, upto, hash, root, rec) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (doc) DO UPDATE SET upto = excluded.upto, hash = excluded.hash, root = excluded.root, rec = excluded.rec`,
+		doc, sn.Upto, sn.Hash, sn.Root, sn.Rec); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`UPDATE log SET env = x'' WHERE doc = ? AND pos <= ?`, doc, sn.Upto); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// PutReport records a device's latest safe version for doc.
+func (s *Store) PutReport(doc string, device, vv []byte, seen time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO reports (doc, device, vv, seen) VALUES (?, ?, ?, ?)
+		ON CONFLICT (doc, device) DO UPDATE SET vv = excluded.vv, seen = excluded.seen`, doc, device, vv, seen.Unix())
+	return err
+}
+
+// Report is one device's latest safe version.
+type Report struct {
+	Device []byte
+	VV     []byte
+}
+
+// Reports returns the reports of devices seen at or after since: the replicas compaction must respect.
+func (s *Store) Reports(doc string, since time.Time) ([]Report, error) {
+	rows, err := s.db.Query(`SELECT device, vv FROM reports WHERE doc = ? AND seen >= ? ORDER BY device`, doc, since.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Report
+	for rows.Next() {
+		var r Report
+		if err := rows.Scan(&r.Device, &r.VV); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// OldestSince returns when the oldest entry after pos was appended (ok=false if none).
+func (s *Store) OldestSince(doc string, pos uint64) (time.Time, bool, error) {
+	var at sql.NullInt64
+	err := s.db.QueryRow(`SELECT MIN(at) FROM log WHERE doc = ? AND pos > ?`, doc, pos).Scan(&at)
+	if err != nil || !at.Valid {
+		return time.Time{}, false, err
+	}
+	return time.Unix(at.Int64, 0), true, nil
 }

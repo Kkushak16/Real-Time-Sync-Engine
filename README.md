@@ -2,7 +2,7 @@
 
 A local-first sync engine where **the server only ever sees ciphertext** and **AI agents are scoped, auditable collaborators**.
 
-> Status: **Phase 3 complete**: end-to-end encrypted. The relay stores only signed ciphertext and can't read, forge, rewind or fork history without clients noticing. Keys rotate by epoch and are shared via sealed boxes; `relay audit` verifies a log with no keys. **Phase 4** (fleet-aware compaction) is next. See [docs/roadmap.md](docs/roadmap.md).
+> Status: **Phase 4 complete**: fleet-aware compaction. Clients report the oldest version they still need; a client builds an encrypted, signed shallow snapshot that every recent replica can still merge into, and the blind relay prunes the history below it. At 100k edits a new device downloads 20–3,400× less. **Phase 5** (AI agents as collaborators) is next. See [docs/roadmap.md](docs/roadmap.md).
 
 ## Why another sync engine?
 

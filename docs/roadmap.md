@@ -74,9 +74,22 @@ Week estimates assume part-time work. They are guesses, not measurements.
 
 ## Phase 4 checklist
 
-- [ ] Stable frontier from members' version vectors (relay sees only `vv`)
-- [ ] `COMPACT_REQ` / `COMPACT_PUT`: encrypted, signed snapshot at the frontier
-- [ ] Relay drops entries covered by a snapshot; chain continues from it; audit follows
-- [ ] Clients with history check a snapshot against their own state (threat model T10)
-- [ ] Retention policy on top of compaction
-- [ ] Measure: log size and catch-up time with and without compaction
+- [x] Safe version per replica (document version, held back by queued updates); clients `REPORT` it, the relay stores it opaquely
+- [x] `COMPACT_REQ` / `COMPACT_PUT`: the compactor roots a Loro shallow snapshot at the fleet minimum; encrypted, signed record
+- [x] Relay prunes envelope bytes up to `upto`; keeps hashes so the chain and `relay audit` still verify; retransmits still recognised
+- [x] Clients with history check a snapshot against their own state (threat model T10); new devices start from it
+- [x] Stale replicas: evicted after `-max-offline`; the client halts with `evicted` and keeps its edits
+- [x] `prev_pos` in the envelope: exact fork check, also enforced by the relay
+- [x] Retention: `-compact-age` triggers compaction on age
+- [x] Measured with and without compaction at 10k and 100k edits ([research/benchmarks.md](research/benchmarks.md))
+- [x] Spec v0.4, threat model v0.4, ADR-0004 implementation notes
+
+## Phase 5 checklist
+
+- [ ] Agent identity: `kind: "agent"` tokens scoped to `fork` (ADR-0005)
+- [ ] Fork-only writes: agents write to a branch of a document, never to `main`
+- [ ] Diff, review and merge API in the SDK; `PROPOSE` / `PROPOSAL` (0x40/0x41)
+- [ ] Agent presence (who is editing, on which fork)
+- [ ] MCP server so Claude can read and propose edits
+- [ ] Forks pin their base version against compaction until merged or rejected
+- [ ] Exit test: Claude edits a document through MCP; a human accepts or rejects the live diff

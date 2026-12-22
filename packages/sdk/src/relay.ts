@@ -1,11 +1,13 @@
-// Client side of the relay protocol (docs/spec/protocol.md v0.3).
+// Client side of the relay protocol (docs/spec/protocol.md v0.4).
 import { signChallenge } from "./auth.js";
 import {
-  decryptUpdate, encryptUpdate, Keyring, MissingKeyError, openPresence, sealEnvelope, sealPresence, verifyEnvelope,
+  decryptUpdate, encryptUpdate, Keyring, MissingKeyError, openPresence, openSnapshot, sealEnvelope, sealPresence,
+  sealSnapshot, verifyEnvelope,
 } from "./crypto.js";
+import { CrdtDoc } from "./doc.js";
 import {
   chainHash, Code, decode, decodeFrame, encodeFrame, equalBytes, GENESIS, T, toHex,
-  type AckMsg, type BroadcastMsg, type Entry, type Envelope, type ErrorMsg, type PresenceMsg, type SyncMsg,
+  type AckMsg, type BroadcastMsg, type CompactReqMsg, type Entry, type Envelope, type ErrorMsg, type PresenceMsg, type SyncMsg,
 } from "./protocol.js";
 import type { Replica } from "./replica.js";
 import type { Cursor } from "./storage/types.js";
@@ -13,9 +15,11 @@ import type { Cursor } from "./storage/types.js";
 export type RelayStatus = "waiting-for-leader" | "connecting" | "online" | "offline" | "unauthorized" | "closed";
 
 /**
- * kind: "rollback" | "chain" | "fork" | "signature" | "crypto" | "key" | "auth" | "forbidden" | "relay".
- * All but "auth" and "relay" stop syncing that doc. "key" means an entry uses a key epoch this
- * device lacks: add it to the Keyring, then detach and attach the replica to resume.
+ * kind: "rollback" | "chain" | "fork" | "signature" | "crypto" | "key" | "evicted" | "snapshot" | "auth" | "forbidden" | "relay".
+ * All but "auth" and "relay" stop syncing that doc; local data is never touched.
+ * "key": an entry uses a key epoch this device lacks; add it to the Keyring, then detach and attach to resume.
+ * "evicted": history this device's edits depend on was compacted away (it was offline too long).
+ * "snapshot": a compaction snapshot lacks edits this device already saw in the log (threat model T10).
  */
 export class RelayError extends Error {
   constructor(message: string, readonly kind: string, readonly doc?: string) {
@@ -47,7 +51,9 @@ interface DocState {
   replica: Replica;
   keys: Keyring;
   cursor: Cursor;
-  recent: Map<string, number>; // chain hashes verified this session (hex -> pos), ahead of storage
+  recent: Map<number, Uint8Array>; // chain hashes verified this session (pos -> hash), ahead of storage
+  root?: Uint8Array; // the current snapshot's root: queued edits must not depend on anything older
+  lastReport?: string; // hex of the last safe version sent
   inflight: Map<number, Uint8Array>; // seq -> envelope bytes as sent
   firstSync: boolean;
   ready: boolean;
@@ -187,7 +193,10 @@ export class RelayConnection {
         this.online = true;
         this.setStatus("online");
         // Commits made in other tabs land in the shared outbox without an event here.
-        this.ticker = setInterval(() => this.docs.forEach((st) => void this.flush(st)), 1000);
+        this.ticker = setInterval(() => this.docs.forEach((st) => {
+          void this.flush(st);
+          void this.reportVersion(st);
+        }), 1000);
         this.docs.forEach((st) => this.subscribe(st));
         break;
       case T.Sync:
@@ -213,6 +222,8 @@ export class RelayConnection {
         this.opts.onPresence?.(m.doc, m.from, data);
         break;
       }
+      case T.CompactReq:
+        return this.onCompactReq(decode<CompactReqMsg>(body));
       case T.Error:
         return this.onRelayError(decode<ErrorMsg>(body));
     }
@@ -238,14 +249,88 @@ export class RelayConnection {
       if (m.head_pos < st.cursor.pos) {
         return this.halt(st, new RelayError(`relay log ends at ${m.head_pos}, but this device has seen up to ${st.cursor.pos}: possible rollback`, "rollback", m.doc));
       }
+      if (m.root) st.root = m.root;
+      if (m.snap && !(await this.applySnapshot(st, m.snap))) return;
       if (st.cursor.pos > 0 && entries.length && entries[0].pos !== st.cursor.pos + 1) {
         return this.halt(st, new RelayError("relay history no longer contains what this device saw", "chain", m.doc));
       }
     }
     await this.applyEntries(st, entries);
     if (m.done && !st.halted) {
+      if (st.root && !CrdtDoc.covers(await st.replica.safeVersion(), st.root)) {
+        return this.halt(st, new RelayError("this device's queued edits depend on history the other devices already compacted away", "evicted", m.doc));
+      }
+      await this.reportVersion(st); // before any UPDATE, so compaction accounts for our queue
       st.ready = true;
       await this.flush(st);
+    }
+  }
+
+  /** Replace log entries up to the snapshot's position (spec §11). Returns false if it halted. */
+  private async applySnapshot(st: DocState, bytes: Uint8Array): Promise<boolean> {
+    const doc = st.replica.docId;
+    let s: Awaited<ReturnType<typeof openSnapshot>>;
+    try {
+      s = await openSnapshot(st.keys, bytes);
+    } catch (err) {
+      const kind = err instanceof MissingKeyError ? "key" : (err as Error).message === "signature" ? "signature" : "crypto";
+      this.halt(st, new RelayError(`snapshot rejected (${kind})`, kind, doc));
+      return false;
+    }
+    if (s.doc !== doc || s.upto <= st.cursor.pos) {
+      this.halt(st, new RelayError(`snapshot at ${s.upto} does not advance this device's cursor ${st.cursor.pos}`, "chain", doc));
+      return false;
+    }
+    // Everything this device saw in the log is at positions <= its cursor < upto, so the snapshot must contain it.
+    if (!CrdtDoc.covers(CrdtDoc.snapshotVersion(s.data), await st.replica.safeVersion())) {
+      this.halt(st, new RelayError("snapshot is missing edits this device already saw in the log", "snapshot", doc));
+      return false;
+    }
+    const update = st.replica.doc.updateFromSnapshot(s.data);
+    if (!update) {
+      this.halt(st, new RelayError("this device is older than the compacted history and cannot merge", "evicted", doc));
+      return false;
+    }
+    await st.replica.applyRemote(update);
+    st.root = s.root;
+    st.cursor = { pos: s.upto, hash: s.hash };
+    this.remember(st, st.cursor);
+    await st.replica.setCursor(st.cursor, [st.cursor]);
+    return true;
+  }
+
+  /** Tell the relay our safe version when it changed (spec §11). */
+  private async reportVersion(st: DocState): Promise<void> {
+    if (!this.online || st.halted || st.firstSync) return;
+    try {
+      const vv = await st.replica.safeVersion();
+      const hex = toHex(vv);
+      if (hex === st.lastReport) return;
+      st.lastReport = hex;
+      this.send(T.Report, { doc: st.replica.docId, vv });
+    } catch (e) {
+      this.report(e);
+    }
+  }
+
+  /** Build the snapshot the relay asked for: history is cut only below every recent replica's safe version. */
+  private async onCompactReq(m: CompactReqMsg): Promise<void> {
+    const st = this.docs.get(m.doc);
+    const decline = () => this.send(T.CompactPut, { doc: m.doc, id: m.id, snap: EMPTY });
+    if (!st?.ready || st.halted || st.cursor.pos === 0) return decline();
+    try {
+      // Our own report may be stale; safe versions only grow, so the fresh one replaces it.
+      const others = (m.reports ?? []).filter((r) => !equalBytes(r.device, this.opts.devicePublicKey)).map((r) => r.vv);
+      const root = CrdtDoc.minVersion([await st.replica.safeVersion(), ...others]);
+      const data = st.replica.doc.shallowSnapshot(root);
+      if (!data) return decline(); // nothing every replica has seen yet
+      const snap = await sealSnapshot(st.keys, this.opts.deviceKey, {
+        device: this.opts.devicePublicKey, upto: st.cursor.pos, hash: st.cursor.hash, root, data,
+      });
+      this.send(T.CompactPut, { doc: m.doc, id: m.id, snap });
+    } catch (e) {
+      decline();
+      this.report(e); // e.g. a report from a replica this doc can't place: skip this round
     }
   }
 
@@ -271,7 +356,7 @@ export class RelayConnection {
         bad = new RelayError(`bad author signature at position ${e.pos}`, "signature", doc);
         break;
       }
-      if (!(await this.seen(st, env.prev_hash, e.pos))) {
+      if (!(await this.seen(st, env.prev_pos, env.prev_hash, e.pos))) {
         bad = new RelayError(`entry ${e.pos} was written on a history this device never saw: the relay forked the log`, "fork", doc);
         break;
       }
@@ -299,14 +384,18 @@ export class RelayConnection {
 
   private remember(st: DocState, c: Cursor): void {
     if (st.recent.size > 50_000) st.recent.clear(); // storage still has them
-    st.recent.set(toHex(c.hash), c.pos);
+    st.recent.set(c.pos, c.hash);
   }
 
-  /** Is `hash` genesis or a verified entry of this doc before position `before`? */
-  private async seen(st: DocState, hash: Uint8Array, before: number): Promise<boolean> {
-    if (equalBytes(hash, GENESIS)) return true;
-    const pos = st.recent.get(toHex(hash)) ?? (await st.replica.chainPos(hash));
-    return pos !== null && pos < before;
+  /**
+   * Is (pos, hash) the genesis or the entry this device verified at that earlier position?
+   * Positions this device never saw (below a snapshot it jumped over) can't be checked: accepted.
+   */
+  private async seen(st: DocState, pos: number, hash: Uint8Array, before: number): Promise<boolean> {
+    if (pos === 0) return equalBytes(hash, GENESIS);
+    if (pos >= before) return false;
+    const known = st.recent.get(pos) ?? (await st.replica.chainHash(pos));
+    return known === null || equalBytes(known, hash);
   }
 
   private async onAck(m: AckMsg): Promise<void> {
@@ -359,7 +448,7 @@ export class RelayConnection {
           const device = this.opts.devicePublicKey;
           const env = await sealEnvelope(this.opts.deviceKey, {
             doc: st.replica.docId, device, seq: p.seq, ...encryptUpdate(st.keys, device, p.seq, p.update),
-            vv: st.replica.doc.version(), prev_hash: st.cursor.hash,
+            vv: st.replica.doc.version(), prev_pos: st.cursor.pos, prev_hash: st.cursor.hash,
           });
           if (st.inflight.has(p.seq) || !this.online) break; // state may have moved during the await
           st.inflight.set(p.seq, env);

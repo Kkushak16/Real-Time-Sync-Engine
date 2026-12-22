@@ -21,9 +21,9 @@ func build(t *testing.T, n int) string {
 	}
 	defer st.Close()
 	_, dev, _ := ed25519.GenerateKey(nil)
-	prev := protocol.GenesisHash
+	prev, prevPos := protocol.GenesisHash, uint64(0)
 	for i := 1; i <= n; i++ {
-		e := protocol.Envelope{Doc: "d", Device: dev.Public().(ed25519.PublicKey), Seq: uint64(i), PrevHash: prev,
+		e := protocol.Envelope{Doc: "d", Device: dev.Public().(ed25519.PublicKey), Seq: uint64(i), PrevPos: prevPos, PrevHash: prev,
 			Nonce: make([]byte, protocol.NonceSize), Ct: []byte{byte(i)}}
 		if err := protocol.SignEnvelope(&e, dev); err != nil {
 			t.Fatal(err)
@@ -33,9 +33,54 @@ func build(t *testing.T, n int) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		prev = got.Hash
+		prev, prevPos = got.Hash, got.Pos
 	}
 	return path
+}
+
+// compact stores a signed snapshot covering entries 1..upto, as the relay does after COMPACT_PUT.
+func compact(t *testing.T, path string, upto uint64) {
+	t.Helper()
+	st, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	hash, _, _ := st.HashAt("d", upto)
+	_, dev, _ := ed25519.GenerateKey(nil)
+	rec := protocol.SnapshotRecord{Doc: "d", Device: dev.Public().(ed25519.PublicKey), Upto: upto, Hash: hash, Root: []byte{1},
+		Key: 1, Nonce: make([]byte, protocol.NonceSize), Ct: []byte("snap")}
+	if err := protocol.SignSnapshot(&rec, dev); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := protocol.Marshal(rec)
+	if err := st.PutSnapshot("d", store.Snapshot{Upto: upto, Hash: hash, Root: rec.Root, Rec: b}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCompactedLogPasses(t *testing.T) {
+	path := build(t, 6)
+	compact(t, path, 4)
+	r, err := check(t, path)
+	if err != nil || r[0].Entries != 6 || r[0].Pruned != 4 {
+		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+func TestDetectsTamperingAfterCompaction(t *testing.T) {
+	path := build(t, 6)
+	compact(t, path, 4)
+	tamper(t, path, `UPDATE log SET hash = x'00' WHERE pos = 4`) // pretend a different history led to the snapshot
+	if _, err := check(t, path); err == nil || !strings.Contains(err.Error(), "snapshot") && !strings.Contains(err.Error(), "chain") {
+		t.Fatalf("want a snapshot or chain error, got %v", err)
+	}
+	path = build(t, 6)
+	compact(t, path, 4)
+	tamper(t, path, `UPDATE log SET env = x'' WHERE pos = 5`) // envelope deleted beyond the snapshot
+	if _, err := check(t, path); err == nil || !strings.Contains(err.Error(), "no snapshot covers") {
+		t.Fatalf("want an uncovered-prune error, got %v", err)
+	}
 }
 
 func check(t *testing.T, path string) ([]Report, error) {

@@ -1,0 +1,46 @@
+{
+  "date": "2026-12-22T22:08:28.622Z",
+  "ops": 100000,
+  "seed": 7,
+  "loro": "loro-crdt",
+  "workloads": {
+    "text": {
+      "log": {
+        "bytes": 9523387,
+        "entries": 100000,
+        "importMs": 1192.1767
+      },
+      "snapshot": {
+        "bytes": 1154490,
+        "importMs": 5.979300000000876
+      },
+      "shallow": {
+        "bytes": 470056,
+        "importMs": 3.803600000001097
+      },
+      "lagging": {
+        "bytes": 1056112,
+        "importMs": 6.712199999999939
+      }
+    },
+    "map": {
+      "log": {
+        "bytes": 9211013,
+        "entries": 100000,
+        "importMs": 1179.0100999999995
+      },
+      "snapshot": {
+        "bytes": 604711,
+        "importMs": 1.4305999999996857
+      },
+      "shallow": {
+        "bytes": 2716,
+        "importMs": 0.22810000000026776
+      },
+      "lagging": {
+        "bytes": 306683,
+        "importMs": 1.0234000000000378
+      }
+    }
+  }
+}

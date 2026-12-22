@@ -114,8 +114,8 @@ export type EnvelopeBody = Omit<Envelope, "sig">;
 
 /** ENV_DOMAIN ‖ canonical CBOR of every field except sig. Same bytes as the Go relay's SigningBytes. */
 export function signingBytes(body: EnvelopeBody): Uint8Array {
-  const { doc, device, seq, key, vv, prev_hash, nonce, ct } = body;
-  return concat(ENV_DOMAIN, encode({ doc, device, seq, key, vv, prev_hash, nonce, ct }));
+  const { doc, device, seq, key, vv, prev_pos, prev_hash, nonce, ct } = body;
+  return concat(ENV_DOMAIN, encode({ doc, device, seq, key, vv, prev_pos, prev_hash, nonce, ct }));
 }
 
 export async function sealEnvelope(deviceKey: CryptoKey, body: EnvelopeBody): Promise<Uint8Array> {
@@ -131,6 +131,56 @@ export async function verifyEnvelope(env: Envelope): Promise<boolean> {
   let k = verifyKeys.get(id);
   if (!k) verifyKeys.set(id, (k = crypto.subtle.importKey("raw", env.device as BufferSource, { name: "Ed25519" }, false, ["verify"])));
   return crypto.subtle.verify("Ed25519", await k, env.sig as BufferSource, signingBytes(env) as BufferSource);
+}
+
+// ---- Snapshots (compaction, spec §11) ---------------------------------------------------
+
+export const SNAP_DOMAIN = te.encode("rtse/snap/v1");
+
+/** A signed, encrypted snapshot that replaces log entries 1..upto. `hash` is the chain hash at upto. */
+export interface SnapshotRecord {
+  doc: string;
+  device: Uint8Array;
+  upto: number;
+  hash: Uint8Array;
+  root: Uint8Array; // the version history was cut at (plaintext: the relay hands it to clients as a hint)
+  key: number;
+  nonce: Uint8Array;
+  ct: Uint8Array;
+  sig: Uint8Array;
+}
+
+const snapAD = (r: { doc: string; device: Uint8Array; upto: number; key: number }) =>
+  encode({ doc: r.doc, device: r.device, upto: r.upto, key: r.key, t: "snapshot" });
+
+export function snapshotSigningBytes(r: Omit<SnapshotRecord, "sig">): Uint8Array {
+  const { doc, device, upto, hash, root, key, nonce, ct } = r;
+  return concat(SNAP_DOMAIN, encode({ doc, device, upto, hash, root, key, nonce, ct }));
+}
+
+export async function sealSnapshot(
+  ring: Keyring, deviceKey: CryptoKey,
+  s: { device: Uint8Array; upto: number; hash: Uint8Array; root: Uint8Array; data: Uint8Array },
+): Promise<Uint8Array> {
+  const key = ring.current;
+  const nonce = random(NONCE); // a snapshot is uploaded once per request: a random nonce is fine
+  const base = { doc: ring.doc, device: s.device, upto: s.upto, key };
+  const ct = xchacha20poly1305(ring.key(key), nonce, snapAD(base)).encrypt(s.data);
+  const body = { ...base, hash: s.hash, root: s.root, nonce, ct };
+  return encode({ ...body, sig: await sign(deviceKey, snapshotSigningBytes(body)) } satisfies SnapshotRecord);
+}
+
+/** Verify the author's signature, then decrypt. Throws "signature", MissingKeyError, or a decryption error. */
+export async function openSnapshot(ring: Keyring, bytes: Uint8Array): Promise<SnapshotRecord & { data: Uint8Array }> {
+  const r = decode<SnapshotRecord>(bytes);
+  if (r.device?.length !== 32 || r.sig?.length !== 64 || r.nonce?.length !== NONCE || r.hash?.length !== 32) {
+    throw new Error("signature");
+  }
+  const pub = await crypto.subtle.importKey("raw", r.device as BufferSource, { name: "Ed25519" }, false, ["verify"]);
+  if (!(await crypto.subtle.verify("Ed25519", pub, r.sig as BufferSource, snapshotSigningBytes(r) as BufferSource))) {
+    throw new Error("signature");
+  }
+  return { ...r, data: xchacha20poly1305(ring.key(r.key), r.nonce, snapAD(r)).decrypt(r.ct) };
 }
 
 // ---- Presence --------------------------------------------------------------------------

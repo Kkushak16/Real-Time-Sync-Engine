@@ -1,4 +1,4 @@
-import { LoroDoc, VersionVector } from "loro-crdt";
+import { decodeImportBlobMeta, LoroDoc, VersionVector } from "loro-crdt";
 
 /**
  * Thin seam over Loro (ADR-0001). Sync, storage and transport code only use these
@@ -54,4 +54,76 @@ export class CrdtDoc {
   toJSON(): unknown {
     return this.loro.toJSON();
   }
+
+  // ---- Compaction (spec §11) ------------------------------------------------------------
+
+  isEmpty(): boolean {
+    return this.loro.oplogVersion().toJSON().size === 0;
+  }
+
+  /**
+   * The oldest version any update this replica still has to send can depend on: the current
+   * version, lowered by the dependencies of each queued (unacknowledged) local update.
+   * History before this point may be compacted away without breaking this replica.
+   */
+  safeVersion(pending: Uint8Array[]): Uint8Array {
+    let vv = this.loro.oplogVersion();
+    for (const u of pending) {
+      vv = minVV(vv, this.loro.frontiersToVV(decodeImportBlobMeta(u, false).startFrontiers));
+    }
+    return vv.encode();
+  }
+
+  /** Element-wise minimum: the version every given replica has reached. */
+  static minVersion(versions: Uint8Array[]): Uint8Array {
+    return versions.map((v) => VersionVector.decode(v)).reduce(minVV).encode();
+  }
+
+  /** True if `version` includes everything in `root`. */
+  static covers(version: Uint8Array, root: Uint8Array): boolean {
+    const v = VersionVector.decode(version).toJSON();
+    for (const [peer, n] of VersionVector.decode(root).toJSON()) if ((v.get(peer) ?? 0) < n) return false;
+    return true;
+  }
+
+  /** Current state with history before `root` dropped (Loro shallow snapshot). Null if nothing to cut. */
+  shallowSnapshot(root: Uint8Array): Uint8Array | null {
+    const frontiers = this.loro.vvToFrontiers(VersionVector.decode(root));
+    if (!frontiers.length) return null;
+    return this.loro.export({ mode: "shallow-snapshot", frontiers });
+  }
+
+  /** The version a (shallow) snapshot contains. */
+  static snapshotVersion(snapshot: Uint8Array): Uint8Array {
+    const tmp = new LoroDoc();
+    tmp.import(snapshot);
+    return tmp.oplogVersion().encode();
+  }
+
+  /**
+   * What this replica must import to catch up from a shallow snapshot: the snapshot itself if
+   * this doc is empty, otherwise the updates it is missing. Null if it is older than the
+   * snapshot's root (evicted: the history it would need is gone).
+   */
+  updateFromSnapshot(snapshot: Uint8Array): Uint8Array | null {
+    if (this.isEmpty()) return snapshot;
+    const tmp = new LoroDoc();
+    tmp.import(snapshot);
+    if (!CrdtDoc.covers(this.version(), tmp.shallowSinceVV().encode())) return null;
+    try {
+      return tmp.export({ mode: "update", from: this.loro.oplogVersion() });
+    } catch {
+      return null;
+    }
+  }
+}
+
+function minVV(a: VersionVector, b: VersionVector): VersionVector {
+  const bm = b.toJSON();
+  const out = new Map<`${number}`, number>();
+  for (const [peer, n] of a.toJSON()) {
+    const m = Math.min(n, bm.get(peer) ?? 0);
+    if (m > 0) out.set(peer, m);
+  }
+  return new VersionVector(out);
 }

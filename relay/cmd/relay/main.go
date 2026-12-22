@@ -2,7 +2,7 @@
 //
 //	relay keygen                                   new workspace root key pair (hex)
 //	relay token -root-priv HEX -sub HEX [-docs '*'] [-can read,write:main] [-kind human] [-ttl 24h]
-//	relay serve -root-pub HEX [-addr :8787] [-db relay.db]
+//	relay serve -root-pub HEX [-addr :8787] [-db relay.db] [-compact-every 1000] [-compact-age 0] [-max-offline 720h]
 //	relay audit [-db relay.db]                     verify chain + signatures; needs no document keys
 package main
 
@@ -65,6 +65,9 @@ func serve() error {
 	addr := flag.String("addr", ":8787", "listen address")
 	dbPath := flag.String("db", "relay.db", "SQLite file")
 	rootHex := flag.String("root-pub", os.Getenv("RTSE_ROOT_PUB"), "workspace root public key (hex)")
+	every := flag.Int("compact-every", 1000, "ask for a snapshot after this many new entries (negative disables)")
+	age := flag.Duration("compact-age", 0, "also when the oldest uncompacted entry is this old (retention; 0 = off)")
+	offline := flag.Duration("max-offline", 30*24*time.Hour, "replicas silent this long no longer hold compaction back")
 	flag.Parse()
 	root, err := hexKey(*rootHex, ed25519.PublicKeySize, "root-pub")
 	if err != nil {
@@ -76,7 +79,7 @@ func serve() error {
 	}
 	defer st.Close()
 
-	srv := &http.Server{Addr: *addr, Handler: server.New(st, server.Config{RootKey: root}), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: *addr, Handler: server.New(st, server.Config{RootKey: root, CompactEvery: *every, CompactAge: *age, MaxOffline: *offline}), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	go func() {
@@ -138,7 +141,7 @@ func auditCmd() error {
 	defer st.Close()
 	reports, err := audit.All(st)
 	for _, r := range reports {
-		fmt.Printf("ok  %-40s %6d entries  %d authors  head %x\n", r.Doc, r.Entries, r.Authors, r.Head[:8])
+		fmt.Printf("ok  %-40s %6d entries (%d compacted)  %d authors  head %x\n", r.Doc, r.Entries, r.Pruned, r.Authors, r.Head[:8])
 	}
 	if err != nil {
 		return fmt.Errorf("audit FAILED: %w", err)

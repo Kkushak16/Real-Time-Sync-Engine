@@ -20,6 +20,7 @@ type env struct {
 	t    *testing.T
 	url  string
 	root ed25519.PrivateKey
+	st   *store.Store
 }
 
 func newEnv(t *testing.T, cfg Config) *env {
@@ -32,7 +33,7 @@ func newEnv(t *testing.T, cfg Config) *env {
 	cfg.RootKey = root.Public().(ed25519.PublicKey)
 	ts := httptest.NewServer(New(st, cfg))
 	t.Cleanup(func() { ts.Close(); st.Close() })
-	return &env{t: t, url: "ws" + strings.TrimPrefix(ts.URL, "http"), root: root}
+	return &env{t: t, url: "ws" + strings.TrimPrefix(ts.URL, "http"), root: root, st: st}
 }
 
 type client struct {

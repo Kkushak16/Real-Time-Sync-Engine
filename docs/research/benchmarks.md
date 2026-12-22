@@ -48,9 +48,36 @@ Source: [`bench/structured-baseline.mjs`](../../bench/structured-baseline.mjs).
 | Rich text | Reconnect delta bytes | 11,151 | 104,594 | **3,814** |
 
 - **Rich text:** Loro leads every metric. Yjs slows to 27k edits/s once formatting is mixed in.
-- **Map:** Loro's snapshot is the **largest**, 58% bigger than Yjs's. That is the cost of keeping history for overwritten keys, which Yjs discards. Fleet-aware compaction (phase 4) is the planned answer. Re-measure after it lands.
+- **Map:** Loro's snapshot is the **largest**, 58% bigger than Yjs's. That is the cost of keeping history for overwritten keys, which Yjs discards. Fleet-aware compaction answers it: a shallow snapshot of the map is 2.5 KB (see Compaction below).
 - Loro still sends the smallest reconnect deltas and loads fastest on both workloads.
 - ADR-0001 stands.
+
+## Compaction (phase 4)
+
+`npm run bench:compaction` in `bench/` (`node compaction.mjs --ops N`). It measures what a new device downloads and how long it takes to open it (median of 5 runs of import plus `toJSON`). Same workloads and seed as above, one update per commit:
+
+- **log:** every update. This is what the relay stores without compaction.
+- **snapshot:** a full Loro snapshot, history kept.
+- **shallow:** a shallow snapshot at the latest version: every replica is caught up.
+- **lagging:** a shallow snapshot rooted where one replica stopped, halfway through. That replica holds history back.
+
+| Workload | Form | 10k edits: bytes | ms | 100k edits: bytes | ms |
+|---|---|---:|---:|---:|---:|
+| Rich text | log | 935,807 | 107.3 | 9,523,387 | 1,192.2 |
+| Rich text | snapshot | 102,771 | 0.9 | 1,154,490 | 6.0 |
+| Rich text | shallow | **45,245** | 1.0 | **470,056** | 3.8 |
+| Rich text | lagging | 97,479 | 1.0 | 1,056,112 | 6.7 |
+| Map | log | 904,096 | 69.8 | 9,211,013 | 1,179.0 |
+| Map | snapshot | 62,941 | 0.2 | 604,711 | 1.4 |
+| Map | shallow | **2,503** | 0.1 | **2,716** | 0.2 |
+| Map | lagging | 35,667 | 0.2 | 306,683 | 1.0 |
+
+- **At 100k edits, compaction cuts what a new device downloads by 20× for text and 3,400× for the map.** Opening it goes from about 1.2 s to under 4 ms.
+- **Map:** the shallow snapshot stays near 2.7 KB however long the history grows: it holds only the 1,000 live keys. This answers the phase 0 finding that Loro's map snapshot was the largest of the three libraries.
+- **Text:** the shallow snapshot still grows with the document, because deleted characters stay in the live text sequence.
+- **A lagging replica costs about half the savings**, because the snapshot must keep everything after its base. This is the trade-off `-max-offline` controls (ADR-0004).
+- These are plaintext Loro bytes. The relay's log also stores an envelope per entry (about 200 bytes: signature, nonce, version vector, hashes), so the uncompacted log is larger than shown.
+- Results: `bench/results/compaction-10000-2026-12-22.json` and `compaction-100000-2026-12-22.json`.
 
 ## Limits of this benchmark
 

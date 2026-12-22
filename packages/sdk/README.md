@@ -40,14 +40,21 @@ const relay = new RelayConnection({
   deviceKey: key.privateKey,
   devicePublicKey: await publicKeyBytes(key.publicKey),
   onStatus: (s) => console.log(s),               // waiting-for-leader | connecting | online | offline | unauthorized
-  onError: (e) => console.error(e),              // RelayError kind: rollback | chain | fork | signature | crypto | key | auth | forbidden | relay
+  onError: (e) => console.error(e),              // RelayError kind: rollback | chain | fork | signature | crypto | key | snapshot | evicted | auth | forbidden | relay
 });
 const keys = Keyring.create(doc.docId);          // the document key: share it with members, never with the relay
 await relay.attach(doc, keys);
 relay.start();
 ```
 
-Updates and presence are encrypted end to end (XChaCha20-Poly1305) and every envelope is signed (Ed25519). For each entry the relay sends, the client checks the hash chain, the author's signature, that the author's `prev_hash` is part of its own history (fork detection), and the decryption. A relay that tampers with, skips, rewinds or forks history stops syncing for that doc, and your local data stays untouched. Only one tab per device connects (Web Locks); the others get updates through that tab.
+Updates and presence are encrypted end to end (XChaCha20-Poly1305) and every envelope is signed (Ed25519). For each entry the relay sends, the client checks the hash chain, the author's signature, that the author's `prev_pos`/`prev_hash` is part of its own history (fork detection), and the decryption. A relay that tampers with, skips, rewinds or forks history stops syncing for that doc, and your local data stays untouched. Only one tab per device connects (Web Locks); the others get updates through that tab.
+
+### Compaction
+
+Nothing to call: the connection reports the oldest version this device still needs, and builds a signed, encrypted shallow snapshot when the relay asks. A new device starts from that snapshot instead of the whole history. Two error kinds come from it:
+
+- `snapshot`: the relay served a snapshot that drops edits this device already saw. Syncing stops for the doc.
+- `evicted`: this device was offline longer than the relay's `-max-offline`, and its queued edits depend on history that was compacted away. Syncing stops; the local edits stay in the replica. Copy them out (for example `doc.loro.toJSON()`) and re-apply them to a fresh replica.
 
 ### Share and rotate keys
 

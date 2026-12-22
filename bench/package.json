@@ -2,11 +2,12 @@
   "name": "rtse-bench",
   "private": true,
   "type": "module",
-  "description": "Phase 0 baseline: Yjs vs Automerge vs Loro",
+  "description": "Benchmarks: CRDT baselines (phases 0-1), compaction (phase 4)",
   "scripts": {
     "bench": "node crdt-baseline.mjs",
     "bench:quick": "node crdt-baseline.mjs --ops 2000 --offline 200",
-    "bench:structured": "node structured-baseline.mjs"
+    "bench:structured": "node structured-baseline.mjs",
+    "bench:compaction": "node compaction.mjs"
   },
   "dependencies": {
     "@automerge/automerge": "^3.0.0",

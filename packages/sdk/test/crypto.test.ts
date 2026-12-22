@@ -9,7 +9,7 @@ import { decode, GENESIS, type Envelope } from "../src/protocol.js";
 const te = new TextEncoder();
 const dev = new Uint8Array(32).fill(7);
 const envOf = (ring: Keyring, seq: number, data: Uint8Array): Envelope =>
-  ({ doc: ring.doc, device: dev, seq, ...encryptUpdate(ring, dev, seq, data), vv: new Uint8Array(), prev_hash: GENESIS, sig: new Uint8Array() });
+  ({ doc: ring.doc, device: dev, seq, ...encryptUpdate(ring, dev, seq, data), vv: new Uint8Array(), prev_pos: 0, prev_hash: GENESIS, sig: new Uint8Array() });
 
 describe("update encryption", () => {
   it("round-trips, and the ciphertext hides the plaintext", () => {
@@ -61,11 +61,12 @@ describe("envelope signatures", () => {
     const key = await generateDeviceKey();
     const device = await publicKeyBytes(key.publicKey);
     const ring = Keyring.create("d");
-    const body = { doc: "d", device, seq: 1, ...encryptUpdate(ring, device, 1, te.encode("x")), vv: new Uint8Array([1]), prev_hash: GENESIS };
+    const body = { doc: "d", device, seq: 1, ...encryptUpdate(ring, device, 1, te.encode("x")), vv: new Uint8Array([1]), prev_pos: 0, prev_hash: GENESIS };
     const env = decode<Envelope>(await sealEnvelope(key.privateKey, body));
     expect(await verifyEnvelope(env)).toBe(true);
     expect(await verifyEnvelope({ ...env, seq: 2 })).toBe(false);
     expect(await verifyEnvelope({ ...env, prev_hash: new Uint8Array(32).fill(1) })).toBe(false);
+    expect(await verifyEnvelope({ ...env, prev_pos: 1 })).toBe(false);
     expect(await verifyEnvelope({ ...env, vv: new Uint8Array([2]) })).toBe(false);
     expect(await verifyEnvelope({ ...env, sig: new Uint8Array(3) })).toBe(false);
   });

@@ -1,4 +1,3 @@
-import { toHex } from "../protocol.js";
 import type { Cursor, PendingUpdate, Storage, StoredDoc } from "./types.js";
 
 /** In-memory Storage for tests and ephemeral docs. Nothing survives the process. */
@@ -9,7 +8,7 @@ export class MemoryStorage implements Storage {
   private outbox = new Map<string, PendingUpdate[]>();
   private seqs = new Map<string, number>();
   private cursors = new Map<string, Cursor>();
-  private chain = new Map<string, Map<string, number>>(); // doc -> hash hex -> pos
+  private chain = new Map<string, Map<number, Uint8Array>>(); // doc -> pos -> hash
 
   async load(docId: string): Promise<StoredDoc> {
     const list = this.updates.get(docId) ?? [];
@@ -58,12 +57,12 @@ export class MemoryStorage implements Storage {
   async setCursor(docId: string, cursor: Cursor, links: Cursor[] = []): Promise<void> {
     let m = this.chain.get(docId);
     if (!m) this.chain.set(docId, (m = new Map()));
-    for (const l of links) m.set(toHex(l.hash), l.pos);
+    for (const l of links) m.set(l.pos, l.hash);
     this.cursors.set(docId, cursor);
   }
 
-  async chainPos(docId: string, hash: Uint8Array): Promise<number | null> {
-    return this.chain.get(docId)?.get(toHex(hash)) ?? null;
+  async chainHash(docId: string, pos: number): Promise<Uint8Array | null> {
+    return this.chain.get(docId)?.get(pos) ?? null;
   }
 
   async close(): Promise<void> {}

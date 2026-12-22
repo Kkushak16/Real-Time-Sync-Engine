@@ -1,6 +1,6 @@
-# Threat Model v0.3
+# Threat Model v0.4
 
-Status: **frozen 2026-12-23.** v0.3 follows protocol v0.3 (see the changelog at the end).
+Status: **frozen 2026-12-23.** v0.4 follows protocol v0.4 (see the changelog at the end).
 
 ## Assets
 
@@ -46,13 +46,15 @@ The left column is **metadata leakage**. It is the cost of routing, compaction a
 | T7 | Agent edits `main` directly | Agent tokens lack `write:main`; the relay enforces this | — |
 | T8 | Agent host leaks the document | None technical: holding the key means it can read | Users must see a clear notice when granting an agent access |
 | T9 | Removed member reads new content | `Keyring.rotate()`, re-seal for the remaining members, short-lived tokens | They can still read everything up to the removal. Until their token expires they can still fetch the (unreadable) new ciphertext. Token revocation lists are not built yet. |
-| T10 | Malicious compaction snapshot (drops content) | Signed by an authorized device; must cover the stable frontier; clients that hold history check the snapshot against their own state before accepting it | A new client has no history to check against, so it must trust the signer. A malicious *member* could compact maliciously; the audit log names them. |
+| T10 | Malicious compaction snapshot (drops content) | **Implemented (v0.4).** The record is signed by a `write:main` device and binds `upto`, the log hash at `upto` and the root. The relay and `relay audit` check the signature and the hash. A client with history rejects a snapshot that does not cover its safe version (kind `snapshot`). | A new client has no history to check against, so it must trust the signer. A malicious *member* could compact maliciously; the record names them. |
 | T11 | Resource abuse | Frame, rate and subscription limits (protocol §8) | — |
 | T12 | Lost keys | Any member can re-seal the keyring for a new device. A **recovery key** (32-byte secret the user writes down) can open a sealed backup stored anywhere (ADR-0008). | **Data loss if every key holder and every recovery secret is lost** |
 | T13 | Presence replay | None: presence is ephemeral and unsigned (authenticated by the AEAD only) | A relay can resend old cursors |
 | T14 | Seq reused by a buggy client | Synthetic nonces: different plaintexts never share a nonce. The relay rejects a reused seq with different content (`4409`). | — |
+| T15 | Relay forces eviction | A relay can leave a device's report out of `COMPACT_REQ`, or replace the snapshot with an older valid one. The device then halts with `evicted` and keeps its local data; nothing is merged wrongly. | Availability only. A relay can already refuse service. Rebasing evicted edits (deferred) would remove the cost. |
+| T16 | Snapshot shared across tabs | The leader tab imports the snapshot. If its document was empty, it forwards the shallow snapshot itself, which another tab's non-empty document cannot import. | **Untested edge case.** A follower tab may miss the snapshot until it reloads. No data is lost, and a reload fixes it. |
 
-## Out of scope (v0.3)
+## Out of scope (v0.4)
 
 - Hiding metadata (traffic shape, timing). That needs mixnets or padding.
 - Post-compromise security inside a session (MLS-style ratcheting).
@@ -60,6 +62,8 @@ The left column is **metadata leakage**. It is the cost of routing, compaction a
 - Compromised client devices.
 
 ## Changelog
+
+- **v0.4 (2026-12-23):** phase 4. T10 implemented and tested; `prev_pos` makes T3's fork check exact; T15 (forced eviction) and T16 (snapshot across tabs) added.
 
 - **v0.3 (2026-12-23):** phase 3. T1 and T2 implemented and tested; T3 adds client fork detection; T9 rotation and T12 recovery designed and implemented; T13 and T14 added.
 

@@ -16,14 +16,33 @@ import (
 type Report struct {
 	Doc     string
 	Entries uint64
+	Pruned  uint64 // entries replaced by the snapshot (only their hashes remain)
 	Authors int
 	Head    []byte
 }
 
-// Doc checks one document's log from the first entry to the last.
+// Doc checks one document's log from the first entry to the last. Entries pruned by a snapshot
+// keep only their hashes: the snapshot's signed hash must match the hash at its upto, and the
+// chain is recomputed from there on.
 func Doc(st *store.Store, doc string) (Report, error) {
 	r := Report{Doc: doc, Head: protocol.GenesisHash}
-	seen := map[string]bool{string(protocol.GenesisHash): true} // hashes at earlier positions
+	snap, hasSnap, err := st.Snapshot(doc)
+	if err != nil {
+		return r, err
+	}
+	if hasSnap {
+		var rec protocol.SnapshotRecord
+		if err := protocol.Unmarshal(snap.Rec, &rec); err != nil {
+			return r, fmt.Errorf("doc %q: snapshot malformed: %v", doc, err)
+		}
+		if err := protocol.VerifySnapshot(&rec); err != nil {
+			return r, fmt.Errorf("doc %q: %v", doc, err)
+		}
+		if rec.Doc != doc || rec.Upto != snap.Upto || !bytes.Equal(rec.Hash, snap.Hash) {
+			return r, fmt.Errorf("doc %q: snapshot record does not match its index row", doc)
+		}
+	}
+	hashes := map[uint64][]byte{0: protocol.GenesisHash}
 	seqs := map[string]bool{}
 	authors := map[string]bool{}
 	for {
@@ -32,6 +51,9 @@ func Doc(st *store.Store, doc string) (Report, error) {
 			return r, err
 		}
 		if len(batch) == 0 {
+			if hasSnap && r.Entries < snap.Upto {
+				return r, fmt.Errorf("doc %q: log ends before the snapshot's position %d", doc, snap.Upto)
+			}
 			r.Authors = len(authors)
 			return r, nil
 		}
@@ -41,6 +63,21 @@ func Doc(st *store.Store, doc string) (Report, error) {
 			}
 			if e.Pos != r.Entries+1 {
 				return r, fail("expected position %d", r.Entries+1)
+			}
+			if len(e.Env) == 0 { // pruned by the snapshot
+				if !hasSnap || e.Pos > snap.Upto {
+					return r, fail("entry has no envelope and no snapshot covers it")
+				}
+				if e.Pos == snap.Upto && !bytes.Equal(e.Hash, snap.Hash) {
+					return r, fail("hash differs from the one the snapshot's author signed")
+				}
+				r.Pruned++
+				hashes[e.Pos] = e.Hash
+				r.Entries, r.Head = e.Pos, e.Hash
+				continue
+			}
+			if hasSnap && e.Pos == snap.Upto && !bytes.Equal(e.Hash, snap.Hash) {
+				return r, fail("hash differs from the one the snapshot's author signed")
 			}
 			if !bytes.Equal(e.Hash, protocol.ChainHash(r.Head, e.Env)) {
 				return r, fail("hash does not chain onto the previous entry")
@@ -55,8 +92,8 @@ func Doc(st *store.Store, doc string) (Report, error) {
 			if err := protocol.VerifyEnvelope(&env); err != nil {
 				return r, fail("%v", err)
 			}
-			if !seen[string(env.PrevHash)] {
-				return r, fail("prev_hash is not an earlier entry of this log")
+			if prev, ok := hashes[env.PrevPos]; env.PrevPos >= e.Pos || !ok || !bytes.Equal(prev, env.PrevHash) {
+				return r, fail("prev_pos/prev_hash is not an earlier entry of this log")
 			}
 			key := fmt.Sprintf("%x/%d", env.Device, env.Seq)
 			if seqs[key] {
@@ -64,7 +101,7 @@ func Doc(st *store.Store, doc string) (Report, error) {
 			}
 			seqs[key] = true
 			authors[string(env.Device)] = true
-			seen[string(e.Hash)] = true
+			hashes[e.Pos] = e.Hash
 			r.Entries, r.Head = e.Pos, e.Hash
 		}
 	}

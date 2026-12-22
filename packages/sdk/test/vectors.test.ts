@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { chainHash, decode, decodeFrame, encodeFrame, fromHex, toHex } from "../src/protocol.js";
 import { keyFromSeed, mintToken, sign } from "../src/auth.js";
-import { signingBytes, verifyEnvelope } from "../src/crypto.js";
+import { signingBytes, snapshotSigningBytes, verifyEnvelope, type SnapshotRecord } from "../src/crypto.js";
 import type { Envelope } from "../src/protocol.js";
 
 // Shared with the Go relay (relay/internal/protocol/protocol_test.go), which generates it.
@@ -47,6 +47,14 @@ describe("shared vectors with the Go relay", () => {
     const dev = await keyFromSeed(fromHex(v.DeviceSeed));
     expect(toHex(await sign(dev.privateKey, signingBytes(env)))).toBe(v.Sig); // Ed25519 is deterministic
     expect(await verifyEnvelope(env)).toBe(true);
+  });
+
+  it("a snapshot record signed by Go: same signing bytes and signature in TS", async () => {
+    const v = vectors.snapshot;
+    const rec = decode<SnapshotRecord>(fromHex(v.Rec));
+    expect(toHex(snapshotSigningBytes(rec))).toBe(v.Signing);
+    const dev = await keyFromSeed(fromHex(vectors.envelope.DeviceSeed));
+    expect(toHex(await sign(dev.privateKey, snapshotSigningBytes(rec)))).toBe(v.Sig);
   });
 
   it("rejects frames with a wrong length field", () => {
