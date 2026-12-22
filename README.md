@@ -1,0 +1,60 @@
+# Real-Time Sync Engine
+
+A local-first sync engine where **the server only ever sees ciphertext** and **AI agents are scoped, auditable collaborators**.
+
+> Status: **Phase 0: spec and research.** No engine code yet. See [docs/roadmap.md](docs/roadmap.md).
+
+## Why another sync engine?
+
+CRDT libraries (Yjs, Automerge, Loro) solve convergence. They leave out the rest: transport, storage, auth, encryption, history cleanup, and partial sync. Server-authoritative engines handle those, but they read your data. This project builds the full stack around a CRDT, and keeps the relay blind.
+
+Four features that work together:
+
+| Feature | What it means |
+|---|---|
+| **Zero-knowledge relay** | Updates are end-to-end encrypted. The relay stores and forwards opaque bytes. A dump of its database reveals no document content. |
+| **Fleet-aware compaction** | The relay tracks every replica's version vector (metadata, not content) and computes a *stable frontier*. A trusted client compacts history below it and uploads an encrypted snapshot. Tombstones stop growing forever. |
+| **AI agents on forks** | An agent holds a scoped, revocable capability. It can only write to a fork. A human reviews the diff, then merges or rejects it. Every change is signed and logged. An MCP server lets Claude and other agents join documents. |
+| **Partial sync** | Clients subscribe to a set of documents and a recency window. They do not download the whole workspace. Filters use HMAC tags, so the relay can match them without learning what they mean. |
+
+Every update is signed by its device and **hash-chained** into an audit log. Anyone can verify the chain without decrypting it.
+
+## Stack
+
+| Layer | Choice |
+|---|---|
+| CRDT core | [Loro](https://loro.dev) (Rust, JS/WASM bindings) |
+| Client SDK | TypeScript; IndexedDB (browser), SQLite (Node) |
+| Relay | Go + WebSocket; SQLite append-only log |
+| Crypto | libsodium: XChaCha20-Poly1305, Ed25519, X25519 |
+| Auth | Ed25519-signed capability tokens |
+| AI bridge | MCP server |
+
+The reasons for each choice are in [docs/adr/](docs/adr/).
+
+## Repository layout
+
+```
+docs/
+  roadmap.md            phases and exit criteria
+  spec/protocol.md      wire protocol (draft)
+  threat-model.md       what the relay can and cannot learn
+  adr/                  architecture decision records
+  research/             benchmarks, claim verification
+bench/                  CRDT baseline benchmark (Yjs vs Automerge vs Loro)
+```
+
+The SDK (`packages/sdk`) is added in phase 1, and the relay (`relay/`) in phase 2.
+
+## Run the baseline benchmark
+
+```bash
+cd bench
+npm install
+npm run bench          # 20k ops; writes results/baseline-<date>.json
+npm run bench:quick    # 2k ops
+```
+
+## License
+
+TBD.
