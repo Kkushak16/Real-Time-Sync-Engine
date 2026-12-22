@@ -22,5 +22,18 @@ Week estimates assume part-time work. They are guesses, not measurements.
 - [x] ADRs 0001–0005
 - [x] Protocol spec draft
 - [x] Threat model draft
-- [ ] Resolve unverified claims ([research/claims.md](research/claims.md))
-- [ ] Review spec + threat model; freeze v0.1
+- [x] Resolve unverified claims ([research/claims.md](research/claims.md)): 4 verified, 2 corrected, 4 dropped
+- [x] Prior-art review ([research/prior-art.md](research/prior-art.md))
+- [x] Review spec + threat model; freeze v0.1 (added rollback protection)
+
+**Phase 0 complete: 2026-12-23.**
+
+## Phase 1 checklist
+
+- [ ] `packages/sdk` scaffold (TypeScript, Vitest, fast-check)
+- [ ] Internal `Doc` interface over Loro (ADR-0001 mitigation)
+- [ ] Storage adapters: IndexedDB, SQLite
+- [ ] Offline queue with persistent `seq`
+- [ ] Cross-tab sync via BroadcastChannel
+- [ ] Convergence property test (N replicas, random order)
+- [ ] Rich-text + map benchmark workload

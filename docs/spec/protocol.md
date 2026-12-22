@@ -1,6 +1,6 @@
-# Sync Protocol v0.1 (draft)
+# Sync Protocol v0.1
 
-Status: **draft**, not frozen. The client SDK (TypeScript) and the relay (Go) both implement this.
+Status: **frozen 2026-12-23.** Changes need a new version and a changelog entry. The client SDK (TypeScript) and the relay (Go) both implement this.
 
 ## 1. Transport
 
@@ -44,10 +44,10 @@ The relay verifies the signature chain up to the workspace root key, checks `exp
 | 0x02 | `CHALLENGE` | R→C | `{nonce}` |
 | 0x03 | `HELLO_ACK` | C→R | `{sig(nonce)}` |
 | 0x10 | `SUBSCRIBE` | C→R | `{doc_id, vv, last_hash}` |
-| 0x11 | `SYNC` | R→C | `{doc_id, snapshot?, envelopes[]}`: whatever the client is missing |
+| 0x11 | `SYNC` | R→C | `{doc_id, head_pos, snapshot?, envelopes[]}`: whatever the client is missing |
 | 0x12 | `UPDATE` | C→R | `{envelope}` |
-| 0x13 | `BROADCAST` | R→C | `{envelope}` |
-| 0x14 | `ACK` | R→C | `{doc_id, seq, hash}` |
+| 0x13 | `BROADCAST` | R→C | `{envelope, pos, hash}` |
+| 0x14 | `ACK` | R→C | `{doc_id, seq, pos, hash}` |
 | 0x15 | `UNSUBSCRIBE` | C→R | `{doc_id}` |
 | 0x20 | `PRESENCE` | both | `{doc_id, sealed}`: ephemeral, never stored |
 | 0x30 | `COMPACT_REQ` | R→C | `{doc_id, frontier_vv}` |
@@ -69,7 +69,7 @@ envelope = {
 }
 ```
 
-The relay assigns a log position and computes `hash = BLAKE2b-256(prev_log_hash ‖ CBOR(envelope))`, then returns it in `ACK`. If two authors send with the same `prev_hash`, both are accepted. The relay's log order is the chain. `prev_hash` records what the author saw, which is useful for audits.
+The relay assigns a log position `pos` (u64, per document, strictly increasing, never reused, even after compaction) and computes `hash = BLAKE2b-256(prev_log_hash ‖ CBOR(envelope))`, then returns it in `ACK`. If two authors send with the same `prev_hash`, both are accepted. The relay's log order is the chain. `prev_hash` records what the author saw, which is useful for audits.
 
 ## 6. Sync flow
 
@@ -80,12 +80,17 @@ R:  if last_hash is in the log after the latest snapshot:
     else:
         send latest snapshot + envelopes after it
 R → SYNC
-C:  verify signatures + chain, decrypt, import into Loro
+C:  reject if head_pos < highest pos this client has seen (rollback, see §6.1)
+    verify signatures + chain, decrypt, import into Loro
 C → UPDATE for each queued offline edit (in seq order)
 R → ACK each; BROADCAST to other subscribers
 ```
 
 Reconnect never sends full state unless the client fell behind the latest compaction (ADR-0004).
+
+### 6.1 Rollback protection
+
+A malicious relay could serve an old snapshot or leave out recent envelopes. Each client stores, per document, the highest `pos` it has seen and its hash. A `SYNC` whose `head_pos` is lower, or whose chain does not contain the stored hash at that `pos`, is rejected. The client reports a `rollback` error to the app. The check is only as strong as the client's memory: a brand-new device cannot detect rollback until it compares heads with another member (threat model T3).
 
 ## 7. Presence
 
@@ -104,6 +109,10 @@ Reconnect never sends full state unless the client fell behind the latest compac
 ## 9. Error codes
 
 `4401` bad or expired token · `4403` capability missing · `4409` seq not increasing · `4413` frame too large · `4429` rate limited · `4422` bad signature or malformed envelope.
+
+## Changelog
+
+- **v0.1 (2026-12-23):** first frozen version. Review added `pos` and `head_pos` for rollback protection (§6.1).
 
 ## Open questions
 

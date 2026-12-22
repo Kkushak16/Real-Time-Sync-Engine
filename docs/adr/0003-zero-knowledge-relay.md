@@ -7,6 +7,8 @@
 
 Most sync servers can read every document they store. We want the relay operator to be unable to read content. We also want a tamper-evident history that anyone can verify.
 
+Prior art: secsync relays E2E-encrypted Yjs and Automerge documents with encrypted snapshots and updates. We adopt its snapshot-plus-updates model. We add per-update signatures inside a hash chain and capability tokens. See [prior-art.md](../research/prior-art.md).
+
 ## Decision
 
 1. **Content encryption.** Each document has a random 256-bit document key. Every CRDT update is sealed with XChaCha20-Poly1305 under that key, using a random 24-byte nonce. Associated data = `doc_id ‖ author_device_id ‖ seq`.

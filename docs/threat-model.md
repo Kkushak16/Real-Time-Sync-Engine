@@ -1,4 +1,6 @@
-# Threat Model v0.1 (draft)
+# Threat Model v0.1
+
+Status: **frozen 2026-12-23.**
 
 ## Assets
 
@@ -37,14 +39,14 @@ The left column is **metadata leakage**. It is the cost of routing, compaction a
 |---|---|---|---|
 | T1 | Relay reads content | E2E encryption (ADR-0003) | None for content; metadata leaks as listed above |
 | T2 | Relay injects or modifies updates | Ed25519 signature on every envelope; clients reject invalid ones | — |
-| T3 | Relay drops, reorders or forks history (shows different clients different logs) | Hash chain plus `prev_hash`; clients compare chain heads through presence or out of band | Detection only, no prevention. Equivocation is detected when clients compare heads. |
+| T3 | Relay drops, reorders, rolls back or forks history (old snapshot, missing updates, different logs for different clients) | Hash chain plus `prev_hash`; monotonic `head_pos` check per client (protocol §6.1); clients compare chain heads through presence or out of band | Detection only, no prevention. A new device cannot detect rollback until it compares heads with another member. |
 | T4 | Relay withholds updates (censorship or denial of service) | Clients can detect gaps in `seq` from a known device | Cannot be prevented by a single relay. Multi-relay is out of scope. |
 | T5 | Network attacker | TLS (`wss://`), plus E2E and signatures | — |
 | T6 | Stolen capability token | Short expiry; tokens are bound to the holder key through the challenge | Valid until expiry if the device key is also stolen |
 | T7 | Agent edits `main` directly | Agent tokens lack `write:main`; the relay enforces this | — |
 | T8 | Agent host leaks the document | None technical: holding the key means it can read | Users must see a clear notice when granting an agent access |
 | T9 | Removed member reads new content | Rotate the document key on removal | They can still read everything up to the removal |
-| T10 | Malicious compaction snapshot (drops content) | Signed by an authorized device; must cover the stable frontier; clients can verify the snapshot against their local state before accepting it | A malicious *member* could still compact maliciously. The audit log names them. |
+| T10 | Malicious compaction snapshot (drops content) | Signed by an authorized device; must cover the stable frontier; clients that hold history check the snapshot against their own state before accepting it | A new client has no history to check against, so it must trust the signer. A malicious *member* could compact maliciously; the audit log names them. |
 | T11 | Resource abuse | Frame, rate and subscription limits (protocol §8) | — |
 | T12 | Lost keys | Key backup / recovery (phase 3 design) | **Data loss if every key holder loses their keys** |
 

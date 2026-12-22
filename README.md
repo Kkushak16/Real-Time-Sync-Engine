@@ -2,7 +2,7 @@
 
 A local-first sync engine where **the server only ever sees ciphertext** and **AI agents are scoped, auditable collaborators**.
 
-> Status: **Phase 0: spec and research.** No engine code yet. See [docs/roadmap.md](docs/roadmap.md).
+> Status: **Phase 0 complete** (spec, threat model, benchmarks, prior art). **Phase 1** (local-first SDK) is next. See [docs/roadmap.md](docs/roadmap.md).
 
 ## Why another sync engine?
 
@@ -18,6 +18,8 @@ Four features that work together:
 | **Partial sync** | Clients subscribe to a set of documents and a recency window. They do not download the whole workspace. Filters use HMAC tags, so the relay can match them without learning what they mean. |
 
 Every update is signed by its device and **hash-chained** into an audit log. Anyone can verify the chain without decrypting it.
+
+None of these ideas is new on its own. secsync already relays E2E-encrypted CRDTs, and Zed DeltaDB already treats agents as collaborators. What's new is making all of them work together. See [docs/research/prior-art.md](docs/research/prior-art.md).
 
 ## Stack
 
@@ -37,10 +39,10 @@ The reasons for each choice are in [docs/adr/](docs/adr/).
 ```
 docs/
   roadmap.md            phases and exit criteria
-  spec/protocol.md      wire protocol (draft)
+  spec/protocol.md      wire protocol v0.1
   threat-model.md       what the relay can and cannot learn
   adr/                  architecture decision records
-  research/             benchmarks, claim verification
+  research/             benchmarks, claim verification, prior art
 bench/                  CRDT baseline benchmark (Yjs vs Automerge vs Loro)
 ```
 
