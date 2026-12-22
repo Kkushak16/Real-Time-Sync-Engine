@@ -44,13 +44,28 @@ Week estimates assume part-time work. They are guesses, not measurements.
 
 ## Phase 2 checklist
 
-- [ ] Install Go; `relay/` module scaffold
-- [ ] Frame codec (type + length + CBOR), shared test vectors with the SDK
-- [ ] HELLO / CHALLENGE / HELLO_ACK with capability tokens (signature checks; encryption arrives in phase 3)
-- [ ] SUBSCRIBE / SYNC / UPDATE / ACK / BROADCAST with `pos` and `head_pos`
-- [ ] SQLite log on the relay
-- [ ] Limits: frame size, rate, subscriptions
-- [ ] Presence fan-out
-- [ ] SDK `RelayConnection`: outbox flush, leader tab via Web Locks
-- [ ] Go fuzz tests for the frame parser
-- [ ] Two-browser demo; reconnect sends deltas only
+- [x] Go 1.27.5 (portable, `D:\go`); `relay/` module
+- [x] Frame codec (type + length + canonical CBOR); shared vectors: Go and TS byte-identical ([spec/vectors.json](spec/vectors.json))
+- [x] HELLO / CHALLENGE / HELLO_ACK / WELCOME with Ed25519 capability tokens
+- [x] SUBSCRIBE / SYNC (split, `head_pos`, `done`) / UPDATE / ACK / BROADCAST with `pos` and the hash chain
+- [x] SQLite log on the relay (pure Go), idempotent retransmits
+- [x] Limits: frame size, update rate, subscriptions, send queue, handshake timeout
+- [x] Presence fan-out
+- [x] SDK `RelayConnection`: chain verification, rollback detection, outbox flush with window, reconnect backoff, leader tab via Web Locks
+- [x] Go fuzz test for frames/bodies/tokens (4.4M execs, no crash)
+- [x] Two-browser demo (`npm run demo`), checked in Chrome; reconnect sends deltas only (integration test)
+- [x] Spec v0.2, threat model v0.2, ADR-0007
+
+**Phase 2 complete: 2026-12-23.** Go: 25 tests. TS: 62 tests, including 9 against the real Go relay.
+
+## Phase 3 checklist
+
+- [ ] Read the secsync and any-sync key-management designs (prior-art follow-ups)
+- [ ] Document keys: random 256-bit, wrapped per member (X25519 `crypto_box_seal`)
+- [ ] Encrypt `ct` (XChaCha20-Poly1305, AD = doc ‖ device ‖ seq); encrypt presence
+- [ ] Sign envelopes (Ed25519); relay and clients verify
+- [ ] Key rotation on member removal
+- [ ] Key backup / recovery design (threat model T12)
+- [ ] Audit-chain verifier that needs no keys
+- [ ] Retention policies
+- [ ] Test: relay DB dump contains no plaintext

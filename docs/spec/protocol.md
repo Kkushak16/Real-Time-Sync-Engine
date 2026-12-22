@@ -1,121 +1,161 @@
-# Sync Protocol v0.1
+# Sync Protocol v0.2
 
-Status: **frozen 2026-12-23.** Changes need a new version and a changelog entry. The client SDK (TypeScript) and the relay (Go) both implement this.
+Status: **frozen 2026-12-23.** Changes need a new version and a changelog entry. Implemented by `relay/` (Go) and `packages/sdk` (TypeScript). The two implementations are checked against shared test vectors in [`vectors.json`](vectors.json).
 
 ## 1. Transport
 
-- WebSocket, binary frames only. One connection per client; documents are multiplexed by `doc_id`.
-- Each frame is one message: `u8 type ‖ u32 length (big-endian) ‖ body`. The body is CBOR (RFC 8949).
-- The relay sets a maximum frame size (default 1 MiB). It closes the connection with code `4413` if a frame exceeds it.
+- WebSocket, binary messages only. One connection per device; documents are multiplexed.
+- Each message is one frame: `u8 type ‖ u32 length (big-endian) ‖ body`. The body is CBOR (RFC 8949).
+- Both sides encode canonically: shortest lengths, map keys sorted shorter-first, then bytewise. Go and TS produce identical bytes. Decoders reject duplicate map keys.
+- A frame larger than the relay's limit (default 1 MiB) closes the connection with `4413`.
 
 ## 2. Identifiers
 
 | Name | Format |
 |---|---|
-| `doc_id` | 16 random bytes |
-| `device_id` | Ed25519 public key, 32 bytes |
-| `replica_id` | Loro peer id, u64 |
-| `seq` | u64, per (`doc_id`, `device_id`), strictly increasing |
-| `vv` | version vector: map `replica_id → counter` (Loro encoding) |
+| `doc` | UTF-8 string, 1–128 bytes. **The relay sees it.** Apps should use random ids, not titles (threat model). |
+| `device` | Ed25519 public key, 32 bytes. Equals the token's `sub`. |
+| `seq` | u64 ≥ 1, unique per (`doc`, `device`). It is assigned in commit order, but may **arrive** out of order. |
+| `pos` | u64 ≥ 1, the relay's log position per document. Strictly increasing and never reused. |
+| `vv` | Loro version vector, encoded bytes. Opaque to the relay in v0.2; used for compaction in phase 4. |
 
 ## 3. Authentication
 
-The client sends `HELLO` with a capability token: a CBOR payload signed with Ed25519 by the workspace owner or by a delegating member.
+A token is `CBOR {p: bstr, s: bstr}`:
+- `p` is the encoded claims;
+- `s` is the workspace root key's Ed25519 signature over `p`.
 
 ```
-token = {
-  iss: device_id,          # who signed this token
-  sub: device_id,          # who holds it
+claims = {
+  iss: bstr,        # root public key (must equal the relay's configured root)
+  sub: bstr,        # device public key
   kind: "human" | "agent",
-  docs: [doc_id] | "*",
-  can: ["read", "write:main", "fork", "admin"],
-  exp: unix_seconds,
-  prf: [token_hash]        # delegation chain (UCAN-style)
+  docs: [tstr],     # ["*"] or explicit doc ids
+  can: [tstr],      # "read", "write:main", "fork", "admin" (admin implies all)
+  exp: uint         # unix seconds
 }
 ```
 
-The relay verifies the signature chain up to the workspace root key, checks `exp`, and binds the connection to `sub`. To prove the client holds the `sub` key, the relay sends a nonce in `CHALLENGE`, and the client signs it in `HELLO_ACK`.
+Delegation chains (`prf`) are **deferred**. v0.2 accepts only tokens signed directly by the root key.
+
+Handshake (relay timeout 10 s):
+1. The client sends `HELLO {token}`.
+2. The relay verifies the signature, issuer, expiry and shape, then sends `CHALLENGE {nonce: 32 random bytes}`.
+3. The client sends `HELLO_ACK {sig}`, where `sig = Ed25519(device key, "rtse/auth/v1" ‖ nonce)`. The prefix keeps this signature from being reusable for anything else.
+4. The relay checks `sig` against `sub` and replies `WELCOME {device}`.
+
+Any failure closes the connection with `4401`. Clients must not retry automatically after `4401`.
 
 ## 4. Messages
 
-| Type | Name | Direction | Body |
+| Type | Name | Dir | Body |
 |---|---|---|---|
 | 0x01 | `HELLO` | C→R | `{token}` |
 | 0x02 | `CHALLENGE` | R→C | `{nonce}` |
-| 0x03 | `HELLO_ACK` | C→R | `{sig(nonce)}` |
-| 0x10 | `SUBSCRIBE` | C→R | `{doc_id, vv, last_hash}` |
-| 0x11 | `SYNC` | R→C | `{doc_id, head_pos, snapshot?, envelopes[]}`: whatever the client is missing |
-| 0x12 | `UPDATE` | C→R | `{envelope}` |
-| 0x13 | `BROADCAST` | R→C | `{envelope, pos, hash}` |
-| 0x14 | `ACK` | R→C | `{doc_id, seq, pos, hash}` |
-| 0x15 | `UNSUBSCRIBE` | C→R | `{doc_id}` |
-| 0x20 | `PRESENCE` | both | `{doc_id, sealed}`: ephemeral, never stored |
-| 0x30 | `COMPACT_REQ` | R→C | `{doc_id, frontier_vv}` |
-| 0x31 | `COMPACT_PUT` | C→R | `{doc_id, frontier_vv, sealed_snapshot, sig}` |
-| 0x40 | `PROPOSE` | C→R | `{fork_id, base_doc_id, base_frontier, sealed_summary}` |
-| 0x41 | `PROPOSAL` | R→C | relays `PROPOSE` to subscribers of the base document |
-| 0x7F | `ERROR` | R→C | `{code, msg, doc_id?}` |
+| 0x03 | `HELLO_ACK` | C→R | `{sig}` |
+| 0x04 | `WELCOME` | R→C | `{device}` |
+| 0x10 | `SUBSCRIBE` | C→R | `{doc, vv, pos, hash}`: the client's cursor (`pos` 0 and empty `hash` if new) |
+| 0x11 | `SYNC` | R→C | `{doc, head_pos, entries: [{pos, hash, env}], done}` |
+| 0x12 | `UPDATE` | C→R | `{doc, env}` |
+| 0x13 | `BROADCAST` | R→C | `{doc, pos, hash, env}` |
+| 0x14 | `ACK` | R→C | `{doc, seq, pos, hash}` |
+| 0x15 | `UNSUBSCRIBE` | C→R | `{doc}` |
+| 0x20 | `PRESENCE` | both | `{doc, data, from?}`: the relay sets `from`; never stored |
+| 0x7F | `ERROR` | R→C | `{code, msg, doc?, seq?}` |
+
+Reserved for later phases: `COMPACT_REQ`/`COMPACT_PUT` (0x30/0x31, phase 4) and `PROPOSE`/`PROPOSAL` (0x40/0x41, phase 5).
 
 ## 5. Envelope
 
 ```
-envelope = {
-  doc_id, device_id, seq,
-  vv,                 # author's version vector after this update (readable; used for compaction)
-  prev_hash,          # hash of the previous envelope in this document's chain, as the author saw it
-  nonce,              # 24 bytes
-  ct,                 # XChaCha20-Poly1305(doc_key, nonce, loro_update, ad = doc_id‖device_id‖seq)
-  sig                 # Ed25519 over CBOR(all fields above)
+env = CBOR {
+  doc, device, seq,
+  vv,          # author's version vector at send time
+  prev_hash,   # hash of the last log entry the author had seen
+  nonce,       # phase 3: 24 bytes; v0.2: empty
+  ct,          # phase 3: XChaCha20-Poly1305 ciphertext; v0.2: the plaintext Loro update
+  sig          # phase 3: Ed25519 over the other fields; v0.2: empty
 }
 ```
 
-The relay assigns a log position `pos` (u64, per document, strictly increasing, never reused, even after compaction) and computes `hash = BLAKE2b-256(prev_log_hash ‖ CBOR(envelope))`, then returns it in `ACK`. If two authors send with the same `prev_hash`, both are accepted. The relay's log order is the chain. `prev_hash` records what the author saw, which is useful for audits.
+- **The envelope travels as its encoded bytes** (`env` is a CBOR byte string). The relay decodes it only to read `doc`, `device`, `seq` and `ct`, and it never re-encodes it.
+- The relay checks that `env.doc` equals the message's `doc`, `env.device` equals the token's `sub`, and `seq ≥ 1`. Otherwise it sends `4422`.
+- **Hash chain:** `hash_pos = BLAKE2b-256(hash_{pos-1} ‖ env)` over those exact bytes. `hash_0` is 32 zero bytes.
 
 ## 6. Sync flow
 
 ```
-C → SUBSCRIBE {doc_id, vv, last_hash}
-R:  if last_hash is in the log after the latest snapshot:
-        send envelopes after last_hash
-    else:
-        send latest snapshot + envelopes after it
-R → SYNC
-C:  reject if head_pos < highest pos this client has seen (rollback, see §6.1)
-    verify signatures + chain, decrypt, import into Loro
-C → UPDATE for each queued offline edit (in seq order)
-R → ACK each; BROADCAST to other subscribers
+C → SUBSCRIBE {doc, vv, pos, hash}
+R:  if 0 < pos ≤ head and the log's hash at pos equals hash: send entries after pos
+    else: send all entries                    (the client decides what that means, §6.1)
+R → SYNC ... SYNC{done: true}                  (split into ~512 KiB frames; each carries head_pos)
+C:  verify every entry (§6.2), apply, store the cursor
+C → UPDATE per queued local update (at most 64 in flight)
+R → ACK to the sender; BROADCAST to other subscribers
 ```
 
-Reconnect never sends full state unless the client fell behind the latest compaction (ADR-0004).
+- The relay serializes appends per document and queues every frame for that document under one lock. So **each connection receives SYNC, BROADCAST and ACK in log order**.
+- Clients must subscribe before sending `UPDATE` or `PRESENCE` (`4403` otherwise).
+- **Retransmits:** after a reconnect the client rebuilds the envelopes of unacknowledged updates. Their `prev_hash` and `vv` may differ from the first attempt. If `(doc, device, seq)` is already stored with the same `ct`, the relay re-sends the original `ACK` and does not broadcast again. The same `seq` with a different `ct` gets `4409`.
+- A client that receives one of its own envelopes in `SYNC` (because the `ACK` was lost) drops it from its outbox.
 
 ### 6.1 Rollback protection
 
-A malicious relay could serve an old snapshot or leave out recent envelopes. Each client stores, per document, the highest `pos` it has seen and its hash. A `SYNC` whose `head_pos` is lower, or whose chain does not contain the stored hash at that `pos`, is rejected. The client reports a `rollback` error to the app. The check is only as strong as the client's memory: a brand-new device cannot detect rollback until it compares heads with another member (threat model T3).
+Each client stores per document the highest `pos` it has seen and that entry's `hash`. Then:
+- If the first `SYNC` after `SUBSCRIBE` has `head_pos` below that `pos`, the client reports **rollback** and stops syncing the document.
+- If the relay resends history from position 1 while the client's cursor is above 0, the client's history doesn't match the relay's log. The client reports **chain** and stops.
+
+A brand-new device has no cursor, so it cannot detect rollback until it compares chain heads with another member (threat model T3).
+
+### 6.2 Client chain verification
+
+For every `SYNC` entry, `BROADCAST` and `ACK`, the client checks that `pos` equals its cursor's `pos + 1`, and that `hash` equals `BLAKE2b-256(cursor.hash ‖ env)`. For an `ACK`, `env` is the bytes the client itself sent. On a mismatch, the client reports **chain**, stops syncing the document and keeps its outbox. A re-ACK of a position the client has already passed is accepted without a check.
 
 ## 7. Presence
 
-- `sealed` = the presence payload, encrypted under the document key. Contents: cursor, selection, display name, `kind`.
-- The relay fans it out to current subscribers and never stores it. Rate limit: 20 messages/s per connection per document.
+- Payload up to 4 KiB. Phase 3 encrypts it under the document key.
+- The relay sets `from`, fans the message out to the document's other subscribers and never stores it.
+- Rate: 20 messages/s per connection. Excess messages are **dropped silently**, because presence is best effort.
 
 ## 8. Limits (relay defaults)
 
-| Limit | Default |
-|---|---|
-| Frame size | 1 MiB |
-| Updates/s per connection | 50 |
-| Subscribed docs per connection | 500 |
-| Snapshot size | 64 MiB |
+| Limit | Default | When exceeded |
+|---|---|---|
+| Frame size | 1 MiB | close `4413` |
+| Updates per connection | 50/s sustained, burst 1,000 | `ERROR 4429 {seq}`; not stored; the client retries after ~1 s |
+| Presence per connection | 20/s | dropped |
+| Subscribed docs per connection | 500 | `ERROR 4429` |
+| Send queue per connection | 1,024 frames | connection closed (the client resyncs on reconnect) |
+| Handshake | 10 s | connection closed |
 
 ## 9. Error codes
 
-`4401` bad or expired token · `4403` capability missing · `4409` seq not increasing · `4413` frame too large · `4429` rate limited · `4422` bad signature or malformed envelope.
+| Code | Meaning | Effect |
+|---|---|---|
+| `4401` | bad, expired or foreign token, or bad challenge signature | close; no automatic retry |
+| `4403` | capability missing, or not subscribed | `ERROR`; the client stops that doc |
+| `4409` | seq already used for different content | `ERROR`; the client stops that doc |
+| `4413` | frame too large | close |
+| `4422` | malformed frame (closes) or malformed body or envelope (`ERROR`) | |
+| `4429` | rate or subscription limit | `ERROR`; retry later |
 
 ## Changelog
 
-- **v0.1 (2026-12-23):** first frozen version. Review added `pos` and `head_pos` for rollback protection (§6.1).
+- **v0.2 (2026-12-23):** clarified and adjusted while implementing phase 2.
+  1. The envelope travels as encoded bytes, and the chain hashes those bytes. No canonicalization is needed across languages.
+  2. Added `WELCOME` (0x04) so the client knows authentication succeeded.
+  3. The challenge signature is domain-separated (`"rtse/auth/v1" ‖ nonce`).
+  4. Token wire format is `{p, s}`; root-signed only (delegation deferred).
+  5. `doc` is a string of up to 128 bytes, not 16 random bytes. Leakage noted in the threat model.
+  6. `SUBSCRIBE` carries `pos` and `hash`. `SYNC` carries `head_pos` and `done`, and may be split. Entries carry `pos`, `hash` and `env`.
+  7. **`seq` only needs to be unique per (doc, device) and may arrive out of order.** With the v0.1 "strictly increasing" rule, a rate-limited update overtaken by a later one could never be stored. CRDT updates commute, so ordering buys no safety.
+  8. Retransmits are idempotent on `(doc, device, seq, ct)`.
+  9. `ERROR` carries `seq`. `4429` is non-fatal.
+  10. Presence: the relay sets `from`; a 4 KiB cap; excess is dropped.
+  11. Specified client chain verification (§6.2) and the halt behavior.
+- **v0.1 (2026-12-23):** first frozen version. Review added `pos` and `head_pos` for rollback protection.
 
 ## Open questions
 
-- CBOR vs a hand-rolled binary format: measure the encoding overhead in phase 2.
-- Partial sync (phase 6): what is the `SUBSCRIBE` shape for collections and windows with HMAC tags?
-- Should `vv` in the envelope be optional, sent only every N updates, to reduce metadata leakage?
+- Should `vv` in the envelope be sent only every N updates, to reduce metadata leakage? Decide in phase 4.
+- Partial sync (phase 6): what is the `SUBSCRIBE` shape for collections and windows?

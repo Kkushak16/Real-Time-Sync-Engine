@@ -1,4 +1,4 @@
-import type { PendingUpdate, Storage, StoredDoc } from "./types.js";
+import type { Cursor, PendingUpdate, Storage, StoredDoc } from "./types.js";
 
 /** In-memory Storage for tests and ephemeral docs. Nothing survives the process. */
 export class MemoryStorage implements Storage {
@@ -7,6 +7,7 @@ export class MemoryStorage implements Storage {
   private snapshots = new Map<string, Uint8Array>();
   private outbox = new Map<string, PendingUpdate[]>();
   private seqs = new Map<string, number>();
+  private cursors = new Map<string, Cursor>();
 
   async load(docId: string): Promise<StoredDoc> {
     const list = this.updates.get(docId) ?? [];
@@ -46,6 +47,14 @@ export class MemoryStorage implements Storage {
 
   async ack(docId: string, seq: number): Promise<void> {
     this.outbox.set(docId, (this.outbox.get(docId) ?? []).filter((p) => p.seq > seq));
+  }
+
+  async getCursor(docId: string): Promise<Cursor | null> {
+    return this.cursors.get(docId) ?? null;
+  }
+
+  async setCursor(docId: string, cursor: Cursor): Promise<void> {
+    this.cursors.set(docId, cursor);
   }
 
   async close(): Promise<void> {}

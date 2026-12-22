@@ -1,0 +1,17 @@
+{
+  "name": "notes-demo",
+  "private": true,
+  "type": "module",
+  "description": "Two-browser demo: collaborative notes over the Go relay (dev only)",
+  "scripts": {
+    "start": "node start.mjs"
+  },
+  "dependencies": {
+    "@rtse/sdk": "*"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0",
+    "vite-plugin-wasm": "^3.4.0",
+    "vite-plugin-top-level-await": "^1.5.0"
+  }
+}

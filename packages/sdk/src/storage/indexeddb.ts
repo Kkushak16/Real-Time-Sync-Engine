@@ -1,4 +1,4 @@
-import type { PendingUpdate, Storage, StoredDoc } from "./types.js";
+import type { Cursor, PendingUpdate, Storage, StoredDoc } from "./types.js";
 
 const req = <T>(r: IDBRequest<T>) =>
   new Promise<T>((resolve, reject) => {
@@ -23,13 +23,16 @@ export class IndexedDbStorage implements Storage {
   private constructor(private db: IDBDatabase) {}
 
   static async open(name = "rtse", factory: IDBFactory = globalThis.indexedDB): Promise<IndexedDbStorage> {
-    const open = factory.open(name, 1);
-    open.onupgradeneeded = () => {
+    const open = factory.open(name, 2);
+    open.onupgradeneeded = (e) => {
       const db = open.result;
-      db.createObjectStore("updates", { keyPath: "id", autoIncrement: true }).createIndex("doc_id", ["doc", "id"]);
-      db.createObjectStore("snapshots", { keyPath: "doc" });
-      db.createObjectStore("outbox", { keyPath: ["doc", "seq"] });
-      db.createObjectStore("seqs", { keyPath: "doc" });
+      if (e.oldVersion < 1) {
+        db.createObjectStore("updates", { keyPath: "id", autoIncrement: true }).createIndex("doc_id", ["doc", "id"]);
+        db.createObjectStore("snapshots", { keyPath: "doc" });
+        db.createObjectStore("outbox", { keyPath: ["doc", "seq"] });
+        db.createObjectStore("seqs", { keyPath: "doc" });
+      }
+      if (e.oldVersion < 2) db.createObjectStore("cursors", { keyPath: "doc" }); // phase 2
     };
     return new IndexedDbStorage(await req(open));
   }
@@ -96,6 +99,17 @@ export class IndexedDbStorage implements Storage {
   async ack(docId: string, seq: number): Promise<void> {
     const tx = this.db.transaction("outbox", "readwrite");
     tx.objectStore("outbox").delete(IDBKeyRange.bound([docId, 0], [docId, seq]));
+    await done(tx);
+  }
+
+  async getCursor(docId: string): Promise<Cursor | null> {
+    const r = await req(this.db.transaction("cursors", "readonly").objectStore("cursors").get(docId));
+    return r ? { pos: r.pos, hash: bytes(r.hash) } : null;
+  }
+
+  async setCursor(docId: string, c: Cursor): Promise<void> {
+    const tx = this.db.transaction("cursors", "readwrite");
+    tx.objectStore("cursors").put({ doc: docId, pos: c.pos, hash: c.hash });
     await done(tx);
   }
 

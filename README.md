@@ -2,7 +2,7 @@
 
 A local-first sync engine where **the server only ever sees ciphertext** and **AI agents are scoped, auditable collaborators**.
 
-> Status: **Phase 1 complete**: the local-first SDK works offline, persists data and syncs between browser tabs. **Phase 2** (Go relay) is next. See [docs/roadmap.md](docs/roadmap.md).
+> Status: **Phase 2 complete**: devices sync live through the Go relay. Clients verify the relay's hash chain and detect rollbacks; offline edits flush on reconnect. **Phase 3** (end-to-end encryption) is next. See [docs/roadmap.md](docs/roadmap.md).
 
 ## Why another sync engine?
 
@@ -43,18 +43,21 @@ docs/
   threat-model.md       what the relay can and cannot learn
   adr/                  architecture decision records
   research/             benchmarks, claim verification, prior art
-packages/sdk/           TypeScript client SDK (Loro, storage, outbox, cross-tab sync)
+packages/sdk/           TypeScript client SDK (Loro, storage, outbox, tabs, relay connection)
+relay/                  Go relay (WebSocket, SQLite hash-chained log, tokens, limits)
+examples/notes/         two-browser demo (dev only)
 bench/                  CRDT benchmarks (Yjs vs Automerge vs Loro)
 ```
 
-The relay (`relay/`) is added in phase 2.
-
 ## Develop
+
+Needs Node ≥ 22.5 and Go ≥ 1.24.
 
 ```bash
 npm install
-npm test            # SDK tests: convergence properties, storage contract, replica
-npm run build
+npm test                          # SDK tests, including the client against the real Go relay
+cd relay && go test ./...         # relay tests
+npm run demo                      # two-browser demo: open the two printed URLs
 ```
 
 ## Run the baseline benchmark

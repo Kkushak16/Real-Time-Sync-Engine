@@ -12,6 +12,16 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: relay/go.mod
+          cache-dependency-path: relay/go.sum
+      - name: relay (vet, test with race detector, short fuzz)
+        working-directory: relay
+        run: |
+          go vet ./...
+          go test -race ./...
+          go test ./internal/protocol -run '^$' -fuzz FuzzDecode -fuzztime 20s
       - run: npm ci
       - run: npm run typecheck
       - run: npm test

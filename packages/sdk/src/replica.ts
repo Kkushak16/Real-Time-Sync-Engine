@@ -1,5 +1,5 @@
 import { CrdtDoc } from "./doc.js";
-import type { PendingUpdate, Storage } from "./storage/types.js";
+import type { Cursor, PendingUpdate, Storage } from "./storage/types.js";
 
 /** Minimal BroadcastChannel shape, so tests or other transports can stand in. */
 export interface ChannelLike {
@@ -38,6 +38,7 @@ export class Replica {
   private writes: Promise<void> = Promise.resolve();
   private unsubscribe: () => void = () => {};
   private closed = false;
+  private persistedListeners = new Set<() => void>();
 
   private constructor(
     readonly docId: string,
@@ -89,7 +90,21 @@ export class Replica {
     return this.storage.ack(this.docId, seq);
   }
 
-  /** Apply an update that came from outside this device (the relay, phase 2). */
+  getCursor(): Promise<Cursor | null> {
+    return this.storage.getCursor(this.docId);
+  }
+
+  setCursor(c: Cursor): Promise<void> {
+    return this.storage.setCursor(this.docId, c);
+  }
+
+  /** Called after each local commit is durable and queued (the relay connection flushes then). */
+  onLocalPersisted(cb: () => void): () => void {
+    this.persistedListeners.add(cb);
+    return () => this.persistedListeners.delete(cb);
+  }
+
+  /** Apply an update that came from outside this device (the relay). */
   async applyRemote(update: Uint8Array): Promise<void> {
     this.doc.import(update);
     await this.storage.appendRemote(this.docId, update);
@@ -109,7 +124,9 @@ export class Replica {
     this.writes = this.writes
       .then(() => this.storage.appendLocal(this.docId, update))
       .then(() => {
-        if (!this.closed) this.channel?.postMessage({ t: "update", u: update } satisfies Msg);
+        if (this.closed) return;
+        this.channel?.postMessage({ t: "update", u: update } satisfies Msg);
+        this.persistedListeners.forEach((cb) => cb());
       })
       .catch(this.onError);
   }

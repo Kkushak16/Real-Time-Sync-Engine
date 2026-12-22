@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import type { PendingUpdate, Storage, StoredDoc } from "./types.js";
+import type { Cursor, PendingUpdate, Storage, StoredDoc } from "./types.js";
 
 /** Node Storage on the built-in `node:sqlite` (Node >= 22.5). No native dependency. */
 export class SqliteStorage implements Storage {
@@ -15,6 +15,7 @@ export class SqliteStorage implements Storage {
       CREATE TABLE IF NOT EXISTS snapshots (doc TEXT PRIMARY KEY, data BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS outbox (doc TEXT NOT NULL, seq INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (doc, seq));
       CREATE TABLE IF NOT EXISTS seqs (doc TEXT PRIMARY KEY, last INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS cursors (doc TEXT PRIMARY KEY, pos INTEGER NOT NULL, hash BLOB NOT NULL);
     `);
   }
 
@@ -71,6 +72,15 @@ export class SqliteStorage implements Storage {
 
   async ack(docId: string, seq: number): Promise<void> {
     this.db.prepare("DELETE FROM outbox WHERE doc = ? AND seq <= ?").run(docId, seq);
+  }
+
+  async getCursor(docId: string): Promise<Cursor | null> {
+    const r = this.db.prepare("SELECT pos, hash FROM cursors WHERE doc = ?").get(docId) as { pos: number; hash: Uint8Array } | undefined;
+    return r ? { pos: r.pos, hash: r.hash } : null;
+  }
+
+  async setCursor(docId: string, c: Cursor): Promise<void> {
+    this.db.prepare("INSERT INTO cursors (doc, pos, hash) VALUES (?, ?, ?) ON CONFLICT (doc) DO UPDATE SET pos = excluded.pos, hash = excluded.hash").run(docId, c.pos, c.hash);
   }
 
   async close(): Promise<void> {

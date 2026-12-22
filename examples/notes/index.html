@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RTSE notes demo</title>
+    <link rel="icon" href="data:," />
+    <style>
+      :root { font-family: system-ui, sans-serif; color-scheme: light dark; }
+      body { max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
+      header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; flex-wrap: wrap; }
+      #status { font-size: 0.9rem; padding: 0.15rem 0.6rem; border-radius: 999px; background: #8883; }
+      #status[data-s="online"] { background: #2a73; }
+      #status[data-s="offline"], #status[data-s="unauthorized"] { background: #c333; }
+      textarea { width: 100%; min-height: 50vh; font: 1rem/1.5 ui-monospace, monospace; padding: 0.75rem; box-sizing: border-box; }
+      #peers { font-size: 0.9rem; min-height: 1.5rem; }
+      .warn { font-size: 0.8rem; opacity: 0.7; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Notes <small id="who"></small></h1>
+      <span id="status" role="status">starting</span>
+    </header>
+    <label for="body">Shared note (synced through the relay; works offline)</label>
+    <textarea id="body" spellcheck="false"></textarea>
+    <p id="peers" aria-live="polite"></p>
+    <p class="warn">Dev demo only: the page mints its own token from the root key in the URL. Never do this in production.</p>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

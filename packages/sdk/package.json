@@ -9,14 +9,20 @@
     ".": "./dist/index.js",
     "./sqlite": "./dist/storage/sqlite.js"
   },
-  "files": ["dist"],
-  "engines": { "node": ">=22.5" },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22.5"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
+    "@noble/hashes": "^2.5.1",
+    "cbor-x": "^1.6.9",
     "loro-crdt": "^1.21.2"
   },
   "devDependencies": {

@@ -1,0 +1,122 @@
+// Command relay runs the sync relay, or generates keys and tokens for it.
+//
+//	relay keygen                                   new workspace root key pair (hex)
+//	relay token -root-priv HEX -sub HEX [-docs '*'] [-can read,write:main] [-kind human] [-ttl 24h]
+//	relay serve -root-pub HEX [-addr :8787] [-db relay.db]
+package main
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"time"
+
+	"github.com/Kkushak16/Real-Time-Sync-Engine/relay/internal/protocol"
+	"github.com/Kkushak16/Real-Time-Sync-Engine/relay/internal/server"
+	"github.com/Kkushak16/Real-Time-Sync-Engine/relay/internal/store"
+)
+
+func main() {
+	cmd := "serve"
+	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-") {
+		cmd = os.Args[1] // own statement: append below reuses os.Args' backing array
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+	}
+	var err error
+	switch cmd {
+	case "serve":
+		err = serve()
+	case "keygen":
+		pub, priv, _ := ed25519.GenerateKey(nil)
+		fmt.Printf("root-pub  %x\nroot-priv %x\n", pub, priv)
+	case "token":
+		err = token()
+	default:
+		err = fmt.Errorf("unknown command %q (serve, keygen, token)", cmd)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "relay:", err)
+		os.Exit(1)
+	}
+}
+
+func hexKey(s string, size int, name string) ([]byte, error) {
+	b, err := hex.DecodeString(s)
+	if err != nil || len(b) != size {
+		return nil, fmt.Errorf("-%s must be %d bytes of hex", name, size)
+	}
+	return b, nil
+}
+
+func serve() error {
+	addr := flag.String("addr", ":8787", "listen address")
+	dbPath := flag.String("db", "relay.db", "SQLite file")
+	rootHex := flag.String("root-pub", os.Getenv("RTSE_ROOT_PUB"), "workspace root public key (hex)")
+	flag.Parse()
+	root, err := hexKey(*rootHex, ed25519.PublicKeySize, "root-pub")
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	srv := &http.Server{Addr: *addr, Handler: server.New(st, server.Config{RootKey: root}), ReadHeaderTimeout: 10 * time.Second}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		srv.Shutdown(shut)
+	}()
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return err
+	}
+	slog.Info("relay listening", "addr", ln.Addr().String(), "db", *dbPath)
+	// Printed on its own line so test harnesses can wait for readiness (and learn the port with -addr :0).
+	fmt.Println("READY", ln.Addr().String())
+	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+func token() error {
+	privHex := flag.String("root-priv", os.Getenv("RTSE_ROOT_PRIV"), "root private key (hex)")
+	subHex := flag.String("sub", "", "device public key (hex)")
+	docs := flag.String("docs", "*", "comma-separated doc ids, or *")
+	can := flag.String("can", "read,write:main", "comma-separated capabilities")
+	kind := flag.String("kind", "human", "human or agent")
+	ttl := flag.Duration("ttl", 24*time.Hour, "lifetime")
+	flag.Parse()
+	priv, err := hexKey(*privHex, ed25519.PrivateKeySize, "root-priv")
+	if err != nil {
+		return err
+	}
+	sub, err := hexKey(*subHex, ed25519.PublicKeySize, "sub")
+	if err != nil {
+		return err
+	}
+	tok, err := protocol.MintToken(priv, protocol.Claims{
+		Sub: sub, Kind: *kind, Docs: strings.Split(*docs, ","), Can: strings.Split(*can, ","),
+		Exp: time.Now().Add(*ttl).Unix(),
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Printf("%x\n", tok)
+	return nil
+}

@@ -5,6 +5,12 @@ export interface StoredDoc {
   lastId: number;
 }
 
+/** How far this device has read the relay's log for a doc (spec §6.1). */
+export interface Cursor {
+  pos: number;
+  hash: Uint8Array;
+}
+
 export interface PendingUpdate {
   seq: number;
   update: Uint8Array;
@@ -37,6 +43,10 @@ export interface Storage {
 
   /** Drop queued updates with seq <= `seq`. */
   ack(docId: string, seq: number): Promise<void>;
+
+  getCursor(docId: string): Promise<Cursor | null>;
+
+  setCursor(docId: string, cursor: Cursor): Promise<void>;
 
   close(): Promise<void>;
 }
