@@ -1,0 +1,54 @@
+{
+  "ops": 10000,
+  "offline": 500,
+  "seed": 7,
+  "node": "v24.15.0",
+  "results": {
+    "map": {
+      "yjs": {
+        "opsPerSec": 153949,
+        "snapshotBytes": 54465,
+        "loadMs": 22.2,
+        "reconnectDeltaBytes": 10054,
+        "converged": true
+      },
+      "automerge": {
+        "opsPerSec": 2242,
+        "snapshotBytes": 59340,
+        "loadMs": 73.2,
+        "reconnectDeltaBytes": 107916,
+        "converged": true
+      },
+      "loro": {
+        "opsPerSec": 123279,
+        "snapshotBytes": 86291,
+        "loadMs": 7.8,
+        "reconnectDeltaBytes": 8922,
+        "converged": true
+      }
+    },
+    "rich": {
+      "yjs": {
+        "opsPerSec": 26550,
+        "snapshotBytes": 63052,
+        "loadMs": 9.3,
+        "reconnectDeltaBytes": 11151,
+        "converged": true
+      },
+      "automerge": {
+        "opsPerSec": 6614,
+        "snapshotBytes": 56091,
+        "loadMs": 46.9,
+        "reconnectDeltaBytes": 104594,
+        "converged": true
+      },
+      "loro": {
+        "opsPerSec": 137646,
+        "snapshotBytes": 49078,
+        "loadMs": 0.3,
+        "reconnectDeltaBytes": 3814,
+        "converged": true
+      }
+    }
+  }
+}

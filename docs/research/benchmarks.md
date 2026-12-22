@@ -29,8 +29,31 @@ Source: [`bench/crdt-baseline.mjs`](../../bench/crdt-baseline.mjs). Raw output: 
 - **Loro's shallow snapshot is 3× smaller than its full snapshot.** That gap is the room fleet-aware GC (phase 4) can reclaim. Yjs garbage-collects deleted content, but it has no history to trim. Trimming history is also what we need for forks and diffs.
 - Decision: **Loro** ([ADR-0001](../adr/0001-loro-crdt.md)).
 
+## Structured workloads (phase 1, 2026-12-23, 10k ops)
+
+Source: [`bench/structured-baseline.mjs`](../../bench/structured-baseline.mjs).
+- **Map:** set random keys in a 1,000-key space, with ~10% deletes.
+- **Rich text:** 70% typing, 10% deletes, 20% bold marks over random ranges.
+- In both, two replicas then make 500 offline edits each, and convergence is asserted.
+
+| Workload | Metric | Yjs | Automerge | Loro |
+|---|---|---:|---:|---:|
+| Map | Edits/sec | **153,949** | 2,242 | 123,279 |
+| Map | Snapshot bytes | **54,465** | 59,340 | 86,291 |
+| Map | Load (ms) | 22.2 | 73.2 | **7.8** |
+| Map | Reconnect delta bytes | 10,054 | 107,916 | **8,922** |
+| Rich text | Edits/sec | 26,550 | 6,614 | **137,646** |
+| Rich text | Snapshot bytes | 63,052 | 56,091 | **49,078** |
+| Rich text | Load (ms) | 9.3 | 46.9 | **0.3** |
+| Rich text | Reconnect delta bytes | 11,151 | 104,594 | **3,814** |
+
+- **Rich text:** Loro leads every metric. Yjs slows to 27k edits/s once formatting is mixed in.
+- **Map:** Loro's snapshot is the **largest**, 58% bigger than Yjs's. That is the cost of keeping history for overwritten keys, which Yjs discards. Fleet-aware compaction (phase 4) is the planned answer. Re-measure after it lands.
+- Loro still sends the smallest reconnect deltas and loads fastest on both workloads.
+- ADR-0001 stands.
+
 ## Limits of this benchmark
 
-- One machine, one run, text only. There are no maps, lists, or rich text yet.
+- One machine, one run per workload.
 - Memory use was not measured. Heap deltas in Node are too noisy without isolation.
-- Re-run after any library upgrade, and add a rich-text and map workload in phase 1.
+- Re-run after any library upgrade.

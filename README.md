@@ -2,7 +2,7 @@
 
 A local-first sync engine where **the server only ever sees ciphertext** and **AI agents are scoped, auditable collaborators**.
 
-> Status: **Phase 0 complete** (spec, threat model, benchmarks, prior art). **Phase 1** (local-first SDK) is next. See [docs/roadmap.md](docs/roadmap.md).
+> Status: **Phase 1 complete**: the local-first SDK works offline, persists data and syncs between browser tabs. **Phase 2** (Go relay) is next. See [docs/roadmap.md](docs/roadmap.md).
 
 ## Why another sync engine?
 
@@ -43,10 +43,19 @@ docs/
   threat-model.md       what the relay can and cannot learn
   adr/                  architecture decision records
   research/             benchmarks, claim verification, prior art
-bench/                  CRDT baseline benchmark (Yjs vs Automerge vs Loro)
+packages/sdk/           TypeScript client SDK (Loro, storage, outbox, cross-tab sync)
+bench/                  CRDT benchmarks (Yjs vs Automerge vs Loro)
 ```
 
-The SDK (`packages/sdk`) is added in phase 1, and the relay (`relay/`) in phase 2.
+The relay (`relay/`) is added in phase 2.
+
+## Develop
+
+```bash
+npm install
+npm test            # SDK tests: convergence properties, storage contract, replica
+npm run build
+```
 
 ## Run the baseline benchmark
 
@@ -55,6 +64,7 @@ cd bench
 npm install
 npm run bench          # 20k ops; writes results/baseline-<date>.json
 npm run bench:quick    # 2k ops
+npm run bench:structured  # map + rich-text workloads
 ```
 
 ## License

@@ -30,10 +30,27 @@ Week estimates assume part-time work. They are guesses, not measurements.
 
 ## Phase 1 checklist
 
-- [ ] `packages/sdk` scaffold (TypeScript, Vitest, fast-check)
-- [ ] Internal `Doc` interface over Loro (ADR-0001 mitigation)
-- [ ] Storage adapters: IndexedDB, SQLite
-- [ ] Offline queue with persistent `seq`
-- [ ] Cross-tab sync via BroadcastChannel
-- [ ] Convergence property test (N replicas, random order)
-- [ ] Rich-text + map benchmark workload
+- [x] `packages/sdk` scaffold (TypeScript, Vitest, fast-check)
+- [x] `CrdtDoc` wrapper over Loro (ADR-0001 mitigation)
+- [x] Storage adapters: memory, SQLite (`node:sqlite`), IndexedDB, with one shared contract suite
+- [x] Offline queue with persistent, never-reused `seq`
+- [x] Cross-tab sync via BroadcastChannel, with `hello` catch-up for late tabs
+- [x] Convergence property tests (2–5 replicas, random syncs, random order + duplicates; 200 runs each)
+- [x] Rich-text + map benchmark workload ([research/benchmarks.md](research/benchmarks.md))
+- [x] CI (GitHub Actions: typecheck, test, build)
+- [x] ADR-0006: local storage and cross-tab model
+
+**Phase 1 complete: 2026-12-23.** 36 tests passing.
+
+## Phase 2 checklist
+
+- [ ] Install Go; `relay/` module scaffold
+- [ ] Frame codec (type + length + CBOR), shared test vectors with the SDK
+- [ ] HELLO / CHALLENGE / HELLO_ACK with capability tokens (signature checks; encryption arrives in phase 3)
+- [ ] SUBSCRIBE / SYNC / UPDATE / ACK / BROADCAST with `pos` and `head_pos`
+- [ ] SQLite log on the relay
+- [ ] Limits: frame size, rate, subscriptions
+- [ ] Presence fan-out
+- [ ] SDK `RelayConnection`: outbox flush, leader tab via Web Locks
+- [ ] Go fuzz tests for the frame parser
+- [ ] Two-browser demo; reconnect sends deltas only

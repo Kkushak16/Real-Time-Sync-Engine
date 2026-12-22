@@ -1,0 +1,42 @@
+export interface StoredDoc {
+  snapshot: Uint8Array | null;
+  updates: Uint8Array[];
+  /** Id of the newest stored update (0 if none). Pass to `compact`. */
+  lastId: number;
+}
+
+export interface PendingUpdate {
+  seq: number;
+  update: Uint8Array;
+}
+
+/**
+ * Local persistence for one device. Several tabs may share one Storage (same origin),
+ * so every multi-step write must be atomic.
+ */
+export interface Storage {
+  load(docId: string): Promise<StoredDoc>;
+
+  /** Persist an update that came from outside this device. Returns its id. */
+  appendRemote(docId: string, update: Uint8Array): Promise<number>;
+
+  /**
+   * Persist a local update AND queue it for the relay, atomically.
+   * `seq` is strictly increasing per doc and never reused, even after `ack` or a restart.
+   */
+  appendLocal(docId: string, update: Uint8Array): Promise<{ id: number; seq: number }>;
+
+  /**
+   * Store `snapshot` and delete updates with id <= `upToId` (the ones it covers).
+   * Updates appended after `load` by another tab survive.
+   */
+  compact(docId: string, snapshot: Uint8Array, upToId: number): Promise<void>;
+
+  /** Queued local updates not yet acknowledged by the relay, in seq order. */
+  pending(docId: string): Promise<PendingUpdate[]>;
+
+  /** Drop queued updates with seq <= `seq`. */
+  ack(docId: string, seq: number): Promise<void>;
+
+  close(): Promise<void>;
+}
