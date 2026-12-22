@@ -23,8 +23,8 @@ The claims check (2026-12-23) found real projects close to ours. We state them p
 
 ## Follow-ups
 
-- Read secsync's architecture doc before phase 3. Reuse its snapshot and update model where it fits, and credit it.
-- Read the any-sync key management design before phase 3.
+- ~~Read secsync's architecture doc before phase 3.~~ Done: see ADR-0008 (secsync leaves key exchange and rotation out of scope; its server can cut a user out undetected).
+- ~~Read the any-sync key management design before phase 3.~~ Done: read key wrapped per member, rotated by a "Change Read Key" ACL record (ADR-0008).
 - Watch Zed Delta's public beta. Note how it shows agent edits for review (phase 5 UI ideas).
 
-Sources: [secsync docs](https://deploy-preview-115--secsync.netlify.app/docs/architecture-design), [secsync talk](https://speakerdeck.com/nikgraf/secsync-utility-to-persit-and-relay-end-to-end-encrypted-crdts), [NLnet Naisho](https://nlnet.nl/project/Naisho/), [Zed DeltaDB](https://zed.dev/blog/introducing-deltadb), [Zed Delta](https://zed.dev/blog/introducing-delta), [any-sync](https://pkg.go.dev/github.com/anyproto/any-sync@v0.9.4), [Linear](https://linear.app/blog/scaling-the-linear-sync-engine), [tldraw sync analysis](https://grida.co/docs/wg/research/crdt/tldraw).
+Sources: [secsync docs](https://deploy-preview-115--secsync.netlify.app/docs/architecture-design), [secsync talk](https://speakerdeck.com/nikgraf/secsync-utility-to-persit-and-relay-end-to-end-encrypted-crdts), [NLnet Naisho](https://nlnet.nl/project/Naisho/), [Zed DeltaDB](https://zed.dev/blog/introducing-deltadb), [Zed Delta](https://zed.dev/blog/introducing-delta), [any-sync](https://pkg.go.dev/github.com/anyproto/any-sync@v0.9.4), [Linear](https://linear.app/blog/scaling-the-linear-sync-engine), [tldraw sync analysis](https://grida.co/docs/wg/research/crdt/tldraw), [secsync specification](https://deploy-preview-44--secsync.netlify.app/docs/specification), [any-sync access control](https://sync.any.org/access-control/).

@@ -16,6 +16,8 @@ export class SqliteStorage implements Storage {
       CREATE TABLE IF NOT EXISTS outbox (doc TEXT NOT NULL, seq INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY (doc, seq));
       CREATE TABLE IF NOT EXISTS seqs (doc TEXT PRIMARY KEY, last INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS cursors (doc TEXT PRIMARY KEY, pos INTEGER NOT NULL, hash BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS chain (doc TEXT NOT NULL, pos INTEGER NOT NULL, hash BLOB NOT NULL, PRIMARY KEY (doc, pos));
+      CREATE INDEX IF NOT EXISTS chain_hash ON chain (doc, hash);
     `);
   }
 
@@ -79,8 +81,17 @@ export class SqliteStorage implements Storage {
     return r ? { pos: r.pos, hash: r.hash } : null;
   }
 
-  async setCursor(docId: string, c: Cursor): Promise<void> {
-    this.db.prepare("INSERT INTO cursors (doc, pos, hash) VALUES (?, ?, ?) ON CONFLICT (doc) DO UPDATE SET pos = excluded.pos, hash = excluded.hash").run(docId, c.pos, c.hash);
+  async setCursor(docId: string, c: Cursor, links: Cursor[] = []): Promise<void> {
+    this.tx(() => {
+      const link = this.db.prepare("INSERT OR REPLACE INTO chain (doc, pos, hash) VALUES (?, ?, ?)");
+      for (const l of links) link.run(docId, l.pos, l.hash);
+      this.db.prepare("INSERT INTO cursors (doc, pos, hash) VALUES (?, ?, ?) ON CONFLICT (doc) DO UPDATE SET pos = excluded.pos, hash = excluded.hash").run(docId, c.pos, c.hash);
+    });
+  }
+
+  async chainPos(docId: string, hash: Uint8Array): Promise<number | null> {
+    const r = this.db.prepare("SELECT pos FROM chain WHERE doc = ? AND hash = ?").get(docId, hash) as { pos: number } | undefined;
+    return r?.pos ?? null;
   }
 
   async close(): Promise<void> {

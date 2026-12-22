@@ -2,7 +2,7 @@
 
 A local-first sync engine where **the server only ever sees ciphertext** and **AI agents are scoped, auditable collaborators**.
 
-> Status: **Phase 2 complete**: devices sync live through the Go relay. Clients verify the relay's hash chain and detect rollbacks; offline edits flush on reconnect. **Phase 3** (end-to-end encryption) is next. See [docs/roadmap.md](docs/roadmap.md).
+> Status: **Phase 3 complete**: end-to-end encrypted. The relay stores only signed ciphertext and can't read, forge, rewind or fork history without clients noticing. Keys rotate by epoch and are shared via sealed boxes; `relay audit` verifies a log with no keys. **Phase 4** (fleet-aware compaction) is next. See [docs/roadmap.md](docs/roadmap.md).
 
 ## Why another sync engine?
 

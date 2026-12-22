@@ -1,3 +1,4 @@
+import { toHex } from "../protocol.js";
 import type { Cursor, PendingUpdate, Storage, StoredDoc } from "./types.js";
 
 const req = <T>(r: IDBRequest<T>) =>
@@ -23,7 +24,7 @@ export class IndexedDbStorage implements Storage {
   private constructor(private db: IDBDatabase) {}
 
   static async open(name = "rtse", factory: IDBFactory = globalThis.indexedDB): Promise<IndexedDbStorage> {
-    const open = factory.open(name, 2);
+    const open = factory.open(name, 3);
     open.onupgradeneeded = (e) => {
       const db = open.result;
       if (e.oldVersion < 1) {
@@ -33,6 +34,7 @@ export class IndexedDbStorage implements Storage {
         db.createObjectStore("seqs", { keyPath: "doc" });
       }
       if (e.oldVersion < 2) db.createObjectStore("cursors", { keyPath: "doc" }); // phase 2
+      if (e.oldVersion < 3) db.createObjectStore("chain", { keyPath: ["doc", "pos"] }).createIndex("hash", ["doc", "hex"]); // phase 3
     };
     return new IndexedDbStorage(await req(open));
   }
@@ -107,10 +109,17 @@ export class IndexedDbStorage implements Storage {
     return r ? { pos: r.pos, hash: bytes(r.hash) } : null;
   }
 
-  async setCursor(docId: string, c: Cursor): Promise<void> {
-    const tx = this.db.transaction("cursors", "readwrite");
+  async setCursor(docId: string, c: Cursor, links: Cursor[] = []): Promise<void> {
+    const tx = this.db.transaction(["cursors", "chain"], "readwrite");
+    const chain = tx.objectStore("chain");
+    for (const l of links) chain.put({ doc: docId, pos: l.pos, hex: toHex(l.hash) });
     tx.objectStore("cursors").put({ doc: docId, pos: c.pos, hash: c.hash });
     await done(tx);
+  }
+
+  async chainPos(docId: string, hash: Uint8Array): Promise<number | null> {
+    const r = await req(this.db.transaction("chain", "readonly").objectStore("chain").index("hash").get([docId, toHex(hash)]));
+    return r ? r.pos : null;
   }
 
   async close(): Promise<void> {

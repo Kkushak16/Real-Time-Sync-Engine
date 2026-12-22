@@ -60,12 +60,23 @@ Week estimates assume part-time work. They are guesses, not measurements.
 
 ## Phase 3 checklist
 
-- [ ] Read the secsync and any-sync key-management designs (prior-art follow-ups)
-- [ ] Document keys: random 256-bit, wrapped per member (X25519 `crypto_box_seal`)
-- [ ] Encrypt `ct` (XChaCha20-Poly1305, AD = doc ‖ device ‖ seq); encrypt presence
-- [ ] Sign envelopes (Ed25519); relay and clients verify
-- [ ] Key rotation on member removal
-- [ ] Key backup / recovery design (threat model T12)
-- [ ] Audit-chain verifier that needs no keys
-- [ ] Retention policies
-- [ ] Test: relay DB dump contains no plaintext
+- [x] Read the secsync and any-sync key designs (credited in ADR-0008)
+- [x] Document keys by epoch (`Keyring`); shared by sealed box over X25519 (WebCrypto), not libsodium
+- [x] Encrypt `ct` (XChaCha20-Poly1305, AD = doc, device, seq, epoch; synthetic nonce keeps retransmits idempotent); encrypt presence
+- [x] Sign envelopes (Ed25519, domain-separated); relay and clients verify; shared Go/TS vector
+- [x] Client fork detection: `prev_hash` checked against stored chain hashes
+- [x] Key rotation (`rotate`, kind `key` until shared, then resume): integration test
+- [x] Key backup / recovery: recovery key from a written-down secret (threat model T12)
+- [x] Audit verifier that needs no keys: `relay audit`
+- [x] Retention policies: designed (ADR-0008); built with phase 4 snapshots
+- [x] Test: relay DB contains no plaintext (integration test and browser demo)
+- [x] Spec v0.3, threat model v0.3, ADR-0008
+
+## Phase 4 checklist
+
+- [ ] Stable frontier from members' version vectors (relay sees only `vv`)
+- [ ] `COMPACT_REQ` / `COMPACT_PUT`: encrypted, signed snapshot at the frontier
+- [ ] Relay drops entries covered by a snapshot; chain continues from it; audit follows
+- [ ] Clients with history check a snapshot against their own state (threat model T10)
+- [ ] Retention policy on top of compaction
+- [ ] Measure: log size and catch-up time with and without compaction

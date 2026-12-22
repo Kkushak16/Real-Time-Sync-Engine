@@ -3,6 +3,7 @@
 //	relay keygen                                   new workspace root key pair (hex)
 //	relay token -root-priv HEX -sub HEX [-docs '*'] [-can read,write:main] [-kind human] [-ttl 24h]
 //	relay serve -root-pub HEX [-addr :8787] [-db relay.db]
+//	relay audit [-db relay.db]                     verify chain + signatures; needs no document keys
 package main
 
 import (
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Kkushak16/Real-Time-Sync-Engine/relay/internal/audit"
 	"github.com/Kkushak16/Real-Time-Sync-Engine/relay/internal/protocol"
 	"github.com/Kkushak16/Real-Time-Sync-Engine/relay/internal/server"
 	"github.com/Kkushak16/Real-Time-Sync-Engine/relay/internal/store"
@@ -40,8 +42,10 @@ func main() {
 		fmt.Printf("root-pub  %x\nroot-priv %x\n", pub, priv)
 	case "token":
 		err = token()
+	case "audit":
+		err = auditCmd()
 	default:
-		err = fmt.Errorf("unknown command %q (serve, keygen, token)", cmd)
+		err = fmt.Errorf("unknown command %q (serve, keygen, token, audit)", cmd)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "relay:", err)
@@ -118,5 +122,27 @@ func token() error {
 		return err
 	}
 	fmt.Printf("%x\n", tok)
+	return nil
+}
+
+func auditCmd() error {
+	dbPath := flag.String("db", "relay.db", "SQLite file")
+	flag.Parse()
+	if _, err := os.Stat(*dbPath); err != nil {
+		return err // store.Open would create an empty database
+	}
+	st, err := store.Open(*dbPath)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	reports, err := audit.All(st)
+	for _, r := range reports {
+		fmt.Printf("ok  %-40s %6d entries  %d authors  head %x\n", r.Doc, r.Entries, r.Authors, r.Head[:8])
+	}
+	if err != nil {
+		return fmt.Errorf("audit FAILED: %w", err)
+	}
+	fmt.Printf("%d documents verified\n", len(reports))
 	return nil
 }

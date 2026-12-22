@@ -112,6 +112,9 @@ type vectorFile struct {
 		RootSeed, DeviceSeed, Token string
 		Exp                         int64
 	} `json:"token"`
+	Envelope struct {
+		DeviceSeed, Signing, Sig, Env string
+	} `json:"envelope"`
 }
 
 func buildVectors(t *testing.T) vectorFile {
@@ -144,6 +147,18 @@ func buildVectors(t *testing.T) vectorFile {
 	vf.Token.Exp = 4102444800 // 2100-01-01
 	tok, _ := MintToken(root, Claims{Sub: dev.Public().(ed25519.PublicKey), Kind: "human", Docs: []string{"*"}, Can: []string{"read", "write:main"}, Exp: vf.Token.Exp})
 	vf.Token.Token = hex.EncodeToString(tok)
+
+	e := Envelope{Doc: "d1", Device: dev.Public().(ed25519.PublicKey), Seq: 7, Key: 2, VV: []byte{1, 2},
+		PrevHash: GenesisHash, Nonce: bytes.Repeat([]byte{5}, NonceSize), Ct: []byte("ciphertext")}
+	if err := SignEnvelope(&e, dev); err != nil {
+		t.Fatal(err)
+	}
+	signing, _ := SigningBytes(&e)
+	envBytes, _ := Marshal(e)
+	vf.Envelope.DeviceSeed = vf.Token.DeviceSeed
+	vf.Envelope.Signing = hex.EncodeToString(signing)
+	vf.Envelope.Sig = hex.EncodeToString(e.Sig)
+	vf.Envelope.Env = hex.EncodeToString(envBytes)
 	return vf
 }
 
@@ -174,6 +189,31 @@ func TestSharedVectors(t *testing.T) {
 	tok, _ := hex.DecodeString(want.Token.Token)
 	if _, err := VerifyToken(tok, root.Public().(ed25519.PublicKey), time.Now()); err != nil {
 		t.Fatalf("vector token: %v", err)
+	}
+}
+
+func TestVerifyEnvelope(t *testing.T) {
+	dev := seedKey(4)
+	e := Envelope{Doc: "d", Device: dev.Public().(ed25519.PublicKey), Seq: 1, PrevHash: GenesisHash, Nonce: make([]byte, NonceSize), Ct: []byte("x")}
+	if err := SignEnvelope(&e, dev); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyEnvelope(&e); err != nil {
+		t.Fatalf("valid envelope rejected: %v", err)
+	}
+	for name, mutate := range map[string]func(*Envelope){
+		"ct":     func(e *Envelope) { e.Ct = []byte("y") },
+		"seq":    func(e *Envelope) { e.Seq = 2 },
+		"key":    func(e *Envelope) { e.Key = 1 },
+		"prev":   func(e *Envelope) { e.PrevHash = []byte{1} },
+		"device": func(e *Envelope) { e.Device = seedKey(5).Public().(ed25519.PublicKey) },
+		"nonce":  func(e *Envelope) { e.Nonce = e.Nonce[:8] },
+	} {
+		bad := e
+		mutate(&bad)
+		if VerifyEnvelope(&bad) == nil {
+			t.Errorf("changed %s still verifies", name)
+		}
 	}
 }
 

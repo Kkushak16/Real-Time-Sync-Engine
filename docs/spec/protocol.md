@@ -1,6 +1,6 @@
-# Sync Protocol v0.2
+# Sync Protocol v0.3
 
-Status: **frozen 2026-12-23.** Changes need a new version and a changelog entry. Implemented by `relay/` (Go) and `packages/sdk` (TypeScript). The two implementations are checked against shared test vectors in [`vectors.json`](vectors.json).
+Status: **frozen 2026-12-23 (v0.3).** Changes need a new version and a changelog entry. Implemented by `relay/` (Go) and `packages/sdk` (TypeScript). The two implementations are checked against shared test vectors in [`vectors.json`](vectors.json).
 
 ## 1. Transport
 
@@ -17,7 +17,8 @@ Status: **frozen 2026-12-23.** Changes need a new version and a changelog entry.
 | `device` | Ed25519 public key, 32 bytes. Equals the token's `sub`. |
 | `seq` | u64 ≥ 1, unique per (`doc`, `device`). It is assigned in commit order, but may **arrive** out of order. |
 | `pos` | u64 ≥ 1, the relay's log position per document. Strictly increasing and never reused. |
-| `vv` | Loro version vector, encoded bytes. Opaque to the relay in v0.2; used for compaction in phase 4. |
+| `vv` | Loro version vector, encoded bytes. Opaque to the relay; used for compaction in phase 4. |
+| `key` | u32 ≥ 1, the document key epoch that encrypted `ct` (§10). |
 
 ## 3. Authentication
 
@@ -70,16 +71,19 @@ Reserved for later phases: `COMPACT_REQ`/`COMPACT_PUT` (0x30/0x31, phase 4) and 
 ```
 env = CBOR {
   doc, device, seq,
+  key,         # document key epoch (§10)
   vv,          # author's version vector at send time
-  prev_hash,   # hash of the last log entry the author had seen
-  nonce,       # phase 3: 24 bytes; v0.2: empty
-  ct,          # phase 3: XChaCha20-Poly1305 ciphertext; v0.2: the plaintext Loro update
-  sig          # phase 3: Ed25519 over the other fields; v0.2: empty
+  prev_hash,   # hash of the last log entry the author had seen (genesis if none)
+  nonce,       # 24 bytes (§10)
+  ct,          # XChaCha20-Poly1305 ciphertext of the Loro update (§10)
+  sig          # Ed25519, 64 bytes (below)
 }
 ```
 
+- **Signature:** `sig = Ed25519(device key, "rtse/env/v1" ‖ CBOR{doc, device, seq, key, vv, prev_hash, nonce, ct})`, canonically encoded. The prefix keeps it from being valid for anything else. Shared vector: `vectors.json` → `envelope`.
+
 - **The envelope travels as its encoded bytes** (`env` is a CBOR byte string). The relay decodes it only to read `doc`, `device`, `seq` and `ct`, and it never re-encodes it.
-- The relay checks that `env.doc` equals the message's `doc`, `env.device` equals the token's `sub`, and `seq ≥ 1`. Otherwise it sends `4422`.
+- The relay checks that `env.doc` equals the message's `doc`, `env.device` equals the token's `sub`, `seq ≥ 1`, the sizes (`nonce` 24, `sig` 64), and the signature. Otherwise it sends `4422`. So the log holds only signed entries, and anyone can verify it without document keys (`relay audit`: chain, signatures, `prev_hash` points to an earlier entry, seq uniqueness).
 - **Hash chain:** `hash_pos = BLAKE2b-256(hash_{pos-1} ‖ env)` over those exact bytes. `hash_0` is 32 zero bytes.
 
 ## 6. Sync flow
@@ -111,9 +115,18 @@ A brand-new device has no cursor, so it cannot detect rollback until it compares
 
 For every `SYNC` entry, `BROADCAST` and `ACK`, the client checks that `pos` equals its cursor's `pos + 1`, and that `hash` equals `BLAKE2b-256(cursor.hash ‖ env)`. For an `ACK`, `env` is the bytes the client itself sent. On a mismatch, the client reports **chain**, stops syncing the document and keeps its outbox. A re-ACK of a position the client has already passed is accepted without a check.
 
+Then, for entries from other devices, in this order:
+1. **signature**: `sig` verifies for `env.device`.
+2. **fork**: `prev_hash` is genesis or a chain hash this client verified at a position below the entry's. The client stores every verified (pos, hash) with its cursor. An unknown `prev_hash` means the author saw a history this client was never shown: the relay forked the log.
+3. **key**: the client has the epoch `env.key`. If not, it stops the document until the key arrives (then the app re-attaches; progress before the entry is kept).
+4. **crypto**: `ct` decrypts and authenticates.
+
+Each failure stops syncing the document with that error kind. Entries verified before the failure are kept, and the cursor is saved up to the last good one.
+
 ## 7. Presence
 
-- Payload up to 4 KiB. Phase 3 encrypts it under the document key.
+- Payload up to 4 KiB. `data = CBOR{key, nonce, ct}`: XChaCha20-Poly1305 under the current epoch, random 24-byte nonce, `AD = CBOR{doc, from, key, t: "presence"}`. Because `from` is in the AD, a relay that changes the sender makes decryption fail. Receivers drop presence that does not decrypt.
+- Not replay-protected: a relay can resend old presence. It is ephemeral, so this is accepted.
 - The relay sets `from`, fans the message out to the document's other subscribers and never stores it.
 - Rate: 20 messages/s per connection. Excess messages are **dropped silently**, because presence is best effort.
 
@@ -136,10 +149,27 @@ For every `SYNC` entry, `BROADCAST` and `ACK`, the client checks that `pos` equa
 | `4403` | capability missing, or not subscribed | `ERROR`; the client stops that doc |
 | `4409` | seq already used for different content | `ERROR`; the client stops that doc |
 | `4413` | frame too large | close |
-| `4422` | malformed frame (closes) or malformed body or envelope (`ERROR`) | |
+| `4422` | malformed frame (closes), or malformed body, envelope or envelope signature (`ERROR`) | |
 | `4429` | rate or subscription limit | `ERROR`; retry later |
 
+## 10. Encryption and keys
+
+- **Document keys:** 256-bit random, by epoch. New envelopes use the current epoch; old ones keep theirs. Removing a member means rotating to a new epoch, sharing it with the remaining members, and letting the removed member's token expire (threat model T9).
+- **Update encryption:** XChaCha20-Poly1305 with `AD = CBOR{doc, device, seq, key}`.
+- **Nonce (synthetic):** `nonce = BLAKE2b-192(key = nonce_key, AD ‖ plaintext)`, `nonce_key = BLAKE2b-256(key = doc_key, "rtse/nonce/v1")`. A retransmit yields identical `ct`, so §6's dedup holds. Different plaintexts never share a nonce.
+- **Sharing a keyring:** sealed box to the recipient's X25519 key. `ephemeral_pub ‖ XChaCha20-Poly1305(k, n, "rtse/seal/v1", CBOR{doc, current, keys: [{e, k}]})`, with `shared = X25519(eph, recipient)`, `k = BLAKE2b-256(key = shared, "rtse/seal/v1" ‖ eph_pub ‖ recipient_pub)` and `n = BLAKE2b-192(eph_pub ‖ recipient_pub)`. All-zero shared secrets are rejected.
+- **Recovery:** the same sealed box to an X25519 key derived from a 32-byte secret the user keeps (`boxKeyFromSeed`).
+- Key delivery is the application's job in v0.3 (invite links, stored recovery blobs). A relay key directory is deferred.
+
 ## Changelog
+
+- **v0.3 (2026-12-23):** end-to-end encryption (ADR-0008).
+  1. Envelope gains `key` (epoch); `nonce` (24 B), `ct` (ciphertext) and `sig` (64 B) are mandatory.
+  2. Envelope signature defined (`"rtse/env/v1"` prefix). The relay verifies it (`4422`), and so do clients.
+  3. Synthetic nonces keep retransmits idempotent.
+  4. Client checks extended: signature, fork (`prev_hash`), key, decryption (§6.2).
+  5. Presence is encrypted with the sender in the AD (§7).
+  6. §10 encryption and keys; shared vector for envelope signing.
 
 - **v0.2 (2026-12-23):** clarified and adjusted while implementing phase 2.
   1. The envelope travels as encoded bytes, and the chain hashes those bytes. No canonicalization is needed across languages.
@@ -158,4 +188,5 @@ For every `SYNC` entry, `BROADCAST` and `ACK`, the client checks that `pos` equa
 ## Open questions
 
 - Should `vv` in the envelope be sent only every N updates, to reduce metadata leakage? Decide in phase 4.
+- Should the relay store sealed keyrings (a key directory), so invites need no side channel?
 - Partial sync (phase 6): what is the `SUBSCRIBE` shape for collections and windows?

@@ -1,8 +1,8 @@
 # relay
 
-The sync relay. It is written in Go and stores an append-only, hash-chained log per document in SQLite (pure Go, so no C compiler is needed). It routes opaque envelopes, and from phase 3 on it never sees plaintext.
+The sync relay. It is written in Go and stores an append-only, hash-chained log per document in SQLite (pure Go, so no C compiler is needed). It routes end-to-end encrypted envelopes: it never sees plaintext or keys, but it checks every author's signature, so its log can be audited without keys.
 
-Protocol: [docs/spec/protocol.md](../docs/spec/protocol.md) (v0.2).
+Protocol: [docs/spec/protocol.md](../docs/spec/protocol.md) (v0.3).
 
 ## Run
 
@@ -10,6 +10,7 @@ Protocol: [docs/spec/protocol.md](../docs/spec/protocol.md) (v0.2).
 go run ./cmd/relay keygen                       # prints root-pub and root-priv (keep root-priv secret)
 go run ./cmd/relay serve -root-pub <hex> -addr :8787 -db relay.db
 go run ./cmd/relay token -root-priv <hex> -sub <device-pub-hex> -docs '*' -can read,write:main -ttl 24h
+go run ./cmd/relay audit -db relay.db             # verify chain, signatures, prev_hash, seqs; needs no document keys
 ```
 
 `serve` prints `READY <addr>` once it is listening (`-addr 127.0.0.1:0` picks a free port).
@@ -18,8 +19,9 @@ go run ./cmd/relay token -root-priv <hex> -sub <device-pub-hex> -docs '*' -can r
 
 | Path | What |
 |---|---|
-| `cmd/relay` | CLI: `serve`, `keygen`, `token` |
-| `internal/protocol` | frames, messages, tokens, hash chain; shared test vectors; fuzz target |
+| `cmd/relay` | CLI: `serve`, `keygen`, `token`, `audit` |
+| `internal/protocol` | frames, messages, tokens, hash chain, envelope signatures; shared test vectors; fuzz target |
+| `internal/audit` | keyless log verifier (used by `relay audit`) |
 | `internal/store` | SQLite log: append (idempotent retransmits), head, since |
 | `internal/server` | WebSocket handling, handshake, per-doc fan-out, limits, presence |
 

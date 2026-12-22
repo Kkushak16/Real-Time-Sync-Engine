@@ -1,7 +1,10 @@
-// Client side of the relay protocol (docs/spec/protocol.md v0.2).
+// Client side of the relay protocol (docs/spec/protocol.md v0.3).
 import { signChallenge } from "./auth.js";
 import {
-  chainHash, Code, decode, decodeFrame, encode, encodeFrame, equalBytes, GENESIS, T,
+  decryptUpdate, encryptUpdate, Keyring, MissingKeyError, openPresence, sealEnvelope, sealPresence, verifyEnvelope,
+} from "./crypto.js";
+import {
+  chainHash, Code, decode, decodeFrame, encodeFrame, equalBytes, GENESIS, T, toHex,
   type AckMsg, type BroadcastMsg, type Entry, type Envelope, type ErrorMsg, type PresenceMsg, type SyncMsg,
 } from "./protocol.js";
 import type { Replica } from "./replica.js";
@@ -9,7 +12,11 @@ import type { Cursor } from "./storage/types.js";
 
 export type RelayStatus = "waiting-for-leader" | "connecting" | "online" | "offline" | "unauthorized" | "closed";
 
-/** kind: "rollback" | "chain" | "auth" | "forbidden" | "relay". Rollback and chain errors stop syncing that doc. */
+/**
+ * kind: "rollback" | "chain" | "fork" | "signature" | "crypto" | "key" | "auth" | "forbidden" | "relay".
+ * All but "auth" and "relay" stop syncing that doc. "key" means an entry uses a key epoch this
+ * device lacks: add it to the Keyring, then detach and attach the replica to resume.
+ */
 export class RelayError extends Error {
   constructor(message: string, readonly kind: string, readonly doc?: string) {
     super(message);
@@ -38,7 +45,9 @@ export interface RelayOptions {
 
 interface DocState {
   replica: Replica;
+  keys: Keyring;
   cursor: Cursor;
+  recent: Map<string, number>; // chain hashes verified this session (hex -> pos), ahead of storage
   inflight: Map<number, Uint8Array>; // seq -> envelope bytes as sent
   firstSync: boolean;
   ready: boolean;
@@ -87,10 +96,12 @@ export class RelayConnection {
     return this;
   }
 
-  async attach(replica: Replica): Promise<void> {
+  /** Sync `replica` through the relay, encrypted with `keys` (end-to-end: the relay never sees them). */
+  async attach(replica: Replica, keys: Keyring): Promise<void> {
+    if (keys.doc !== replica.docId) throw new Error(`keyring is for doc ${keys.doc}, not ${replica.docId}`);
     const cursor = (await replica.getCursor()) ?? { pos: 0, hash: GENESIS };
     const st: DocState = {
-      replica, cursor, inflight: new Map(), firstSync: true, ready: false, halted: false,
+      replica, keys, cursor, recent: new Map(), inflight: new Map(), firstSync: true, ready: false, halted: false,
       flushing: false, again: false, pausedUntil: 0, unsub: () => {},
     };
     st.unsub = replica.onLocalPersisted(() => void this.flush(st));
@@ -106,9 +117,10 @@ export class RelayConnection {
     if (this.online) this.send(T.Unsubscribe, { doc: docId });
   }
 
-  /** Ephemeral data (cursor, selection) for other devices on this doc. Never stored. */
+  /** Ephemeral data (cursor, selection) for other devices on this doc. Encrypted; never stored. */
   sendPresence(docId: string, data: Uint8Array): void {
-    if (this.online && this.docs.get(docId)?.ready) this.send(T.Presence, { doc: docId, data });
+    const st = this.docs.get(docId);
+    if (this.online && st?.ready) this.send(T.Presence, { doc: docId, data: sealPresence(st.keys, this.opts.devicePublicKey, data) });
   }
 
   async close(): Promise<void> {
@@ -190,7 +202,15 @@ export class RelayConnection {
       }
       case T.Presence: {
         const m = decode<PresenceMsg>(body);
-        this.opts.onPresence?.(m.doc, m.from ?? EMPTY, m.data);
+        const st = this.docs.get(m.doc);
+        if (!st || !m.from) break;
+        let data: Uint8Array;
+        try {
+          data = openPresence(st.keys, m.from, m.data);
+        } catch {
+          break; // not from a key holder, or altered: presence is best effort, so drop it
+        }
+        this.opts.onPresence?.(m.doc, m.from, data);
         break;
       }
       case T.Error:
@@ -229,21 +249,64 @@ export class RelayConnection {
     }
   }
 
+  /**
+   * Verify and apply entries in log order: hash chain, author signature, prev_hash (the author's
+   * view of the log must be part of ours, or the relay forked it), then decryption.
+   */
   private async applyEntries(st: DocState, entries: Entry[]): Promise<void> {
+    const doc = st.replica.docId;
+    const links: Cursor[] = [];
+    let bad: RelayError | undefined;
     for (const e of entries) {
       if (e.pos !== st.cursor.pos + 1 || !equalBytes(e.hash, chainHash(st.cursor.hash, e.env))) {
-        return this.halt(st, new RelayError(`hash chain broken at position ${e.pos}`, "chain", st.replica.docId));
+        bad = new RelayError(`hash chain broken at position ${e.pos}`, "chain", doc);
+        break;
       }
       const env = decode<Envelope>(e.env);
-      if (env.doc !== st.replica.docId) return this.halt(st, new RelayError("entry for another doc", "chain", st.replica.docId));
+      if (env.doc !== doc) {
+        bad = new RelayError("entry for another doc", "chain", doc);
+        break;
+      }
+      if (!(await verifyEnvelope(env))) {
+        bad = new RelayError(`bad author signature at position ${e.pos}`, "signature", doc);
+        break;
+      }
+      if (!(await this.seen(st, env.prev_hash, e.pos))) {
+        bad = new RelayError(`entry ${e.pos} was written on a history this device never saw: the relay forked the log`, "fork", doc);
+        break;
+      }
       if (equalBytes(env.device, this.opts.devicePublicKey)) {
         await st.replica.ack(env.seq); // ours, already stored by the relay (its ACK was lost)
       } else {
-        await st.replica.applyRemote(env.ct);
+        let update: Uint8Array;
+        try {
+          update = decryptUpdate(st.keys, env);
+        } catch (err) {
+          bad = err instanceof MissingKeyError
+            ? new RelayError(`entry ${e.pos} needs document key epoch ${err.epoch}`, "key", doc)
+            : new RelayError(`entry ${e.pos} failed to decrypt`, "crypto", doc);
+          break;
+        }
+        await st.replica.applyRemote(update);
       }
       st.cursor = { pos: e.pos, hash: e.hash };
+      this.remember(st, st.cursor);
+      links.push(st.cursor);
     }
-    if (entries.length) await st.replica.setCursor(st.cursor);
+    if (links.length) await st.replica.setCursor(st.cursor, links); // keep progress made before a bad entry
+    if (bad) this.halt(st, bad);
+  }
+
+  private remember(st: DocState, c: Cursor): void {
+    if (st.recent.size > 50_000) st.recent.clear(); // storage still has them
+    st.recent.set(toHex(c.hash), c.pos);
+  }
+
+  /** Is `hash` genesis or a verified entry of this doc before position `before`? */
+  private async seen(st: DocState, hash: Uint8Array, before: number): Promise<boolean> {
+    if (equalBytes(hash, GENESIS)) return true;
+    const pos = st.recent.get(toHex(hash)) ?? (await st.replica.chainPos(hash));
+    return pos !== null && pos < before;
   }
 
   private async onAck(m: AckMsg): Promise<void> {
@@ -255,7 +318,8 @@ export class RelayConnection {
         return this.halt(st, new RelayError(`ACK hash does not chain at position ${m.pos}`, "chain", m.doc));
       }
       st.cursor = { pos: m.pos, hash: m.hash };
-      await st.replica.setCursor(st.cursor);
+      this.remember(st, st.cursor);
+      await st.replica.setCursor(st.cursor, [st.cursor]);
     } else if (m.pos > st.cursor.pos) {
       return this.halt(st, new RelayError(`ACK skips positions (${st.cursor.pos} to ${m.pos})`, "chain", m.doc));
     } // else: a re-ACK of an entry we already saw in SYNC
@@ -292,11 +356,12 @@ export class RelayConnection {
         for (const p of await st.replica.pending()) {
           if (st.inflight.size >= window || !this.online) break;
           if (st.inflight.has(p.seq)) continue;
-          const env = encode({
-            doc: st.replica.docId, device: this.opts.devicePublicKey, seq: p.seq,
+          const device = this.opts.devicePublicKey;
+          const env = await sealEnvelope(this.opts.deviceKey, {
+            doc: st.replica.docId, device, seq: p.seq, ...encryptUpdate(st.keys, device, p.seq, p.update),
             vv: st.replica.doc.version(), prev_hash: st.cursor.hash,
-            nonce: EMPTY, ct: p.update, sig: EMPTY, // phase 3: encrypt ct, sign
-          } satisfies Envelope);
+          });
+          if (st.inflight.has(p.seq) || !this.online) break; // state may have moved during the await
           st.inflight.set(p.seq, env);
           this.send(T.Update, { doc: st.replica.docId, env });
         }

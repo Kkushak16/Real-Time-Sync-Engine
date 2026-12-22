@@ -1,6 +1,9 @@
 export { CrdtDoc } from "./doc.js";
 export { Replica, type ReplicaOptions, type ChannelLike } from "./replica.js";
 export { RelayConnection, RelayError, type RelayOptions, type RelayStatus } from "./relay.js";
+export {
+  Keyring, MissingKeyError, generateBoxKey, boxKeyFromSeed, sealKeyring, openKeyring, verifyEnvelope,
+} from "./crypto.js";
 export { generateDeviceKey, publicKeyBytes, keyFromSeed, mintToken, type Claims } from "./auth.js";
 export type { Storage, StoredDoc, PendingUpdate, Cursor } from "./storage/types.js";
 export { MemoryStorage } from "./storage/memory.js";

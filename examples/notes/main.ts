@@ -1,8 +1,9 @@
 import {
-  IndexedDbStorage, RelayConnection, Replica, generateDeviceKey, keyFromSeed, mintToken, publicKeyBytes,
+  IndexedDbStorage, Keyring, RelayConnection, Replica, generateDeviceKey, keyFromSeed, mintToken, publicKeyBytes,
 } from "@rtse/sdk";
 
-// Everything comes from the URL hash printed by start.mjs: #relay=...&root=...&name=alice
+// Everything comes from the URL hash printed by start.mjs: #relay=...&root=...&key=...&name=alice
+// (A real app would deliver the document key with sealKeyring, not in a link.)
 const params = new URLSearchParams(location.hash.slice(1));
 const relayUrl = params.get("relay") ?? "ws://127.0.0.1:8787";
 const rootSeed = params.get("root");
@@ -10,14 +11,16 @@ const name = params.get("name") ?? "anon";
 const docId = params.get("doc") ?? "demo-notes";
 const $ = <E extends HTMLElement>(id: string) => document.getElementById(id) as E;
 $("who").textContent = `as ${name}`;
-if (!rootSeed) throw new Error("open the URL printed by `npm run demo`");
+const docKey = params.get("key");
+if (!rootSeed || !docKey) throw new Error("open the URL printed by `npm run demo`");
+const fromHexStr = (h: string) => Uint8Array.from(h.match(/../g)!, (x) => parseInt(x, 16));
 
 // Each name is its own "device": its own storage, key and leader lock. Tabs with the same name share them.
 const storage = await IndexedDbStorage.open(`rtse-demo-${name}`);
 const replica = await Replica.open({ docId, storage });
 const device = await loadDeviceKey(name);
 const pub = await publicKeyBytes(device.publicKey);
-const root = await keyFromSeed(Uint8Array.from(rootSeed.match(/../g)!, (h) => parseInt(h, 16)));
+const root = await keyFromSeed(fromHexStr(rootSeed));
 const token = await mintToken(root, { sub: pub, kind: "human", docs: ["*"], can: ["read", "write:main"], exp: Math.floor(Date.now() / 1000) + 3600 });
 
 const relay = new RelayConnection({
@@ -30,7 +33,7 @@ const relay = new RelayConnection({
     renderPeers();
   },
 });
-await relay.attach(replica);
+await relay.attach(replica, new Keyring(docId, [[1, fromHexStr(docKey)]], 1));
 relay.start();
 
 // Textarea <-> Loro text. LoroText.update diffs the new value against the current text.

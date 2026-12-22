@@ -155,7 +155,12 @@ func (c *client) subscribe(doc string, pos uint64, hash []byte) []protocol.Entry
 }
 
 func (c *client) envelope(doc string, seq uint64, payload string) []byte {
-	b, _ := protocol.Marshal(protocol.Envelope{Doc: doc, Device: c.dev.Public().(ed25519.PublicKey), Seq: seq, Ct: []byte(payload)})
+	e := protocol.Envelope{Doc: doc, Device: c.dev.Public().(ed25519.PublicKey), Seq: seq,
+		PrevHash: protocol.GenesisHash, Nonce: make([]byte, protocol.NonceSize), Ct: []byte(payload)}
+	if err := protocol.SignEnvelope(&e, c.dev); err != nil {
+		c.t.Fatal(err)
+	}
+	b, _ := protocol.Marshal(e)
 	return b
 }
 
@@ -279,6 +284,15 @@ func TestUpdateRules(t *testing.T) {
 	impostor, _ := protocol.Marshal(protocol.Envelope{Doc: "d", Device: []byte("someone else"), Seq: 9})
 	a.send(protocol.TypeUpdate, protocol.Update{Doc: "d", Env: impostor})
 	a.expectError(protocol.CodeMalformed)
+
+	var forged protocol.Envelope
+	_ = protocol.Unmarshal(a.envelope("d", 10, "x"), &forged)
+	forged.Ct = []byte("changed after signing")
+	fb, _ := protocol.Marshal(forged)
+	a.send(protocol.TypeUpdate, protocol.Update{Doc: "d", Env: fb})
+	if e := a.expectError(protocol.CodeMalformed); e.Seq != 10 {
+		t.Fatalf("bad signature should be rejected: %+v", e)
+	}
 
 	r := e.connect("read")
 	r.subscribe("d", 0, nil)

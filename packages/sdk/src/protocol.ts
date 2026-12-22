@@ -24,6 +24,8 @@ export interface Envelope {
   doc: string;
   device: Uint8Array;
   seq: number;
+  /** Document key epoch that encrypted ct. */
+  key: number;
   vv: Uint8Array;
   prev_hash: Uint8Array;
   nonce: Uint8Array;

@@ -31,7 +31,7 @@ Open the same `docId` in another tab and its edits appear live. A tab that opens
 ### Connect to the relay
 
 ```ts
-import { RelayConnection, generateDeviceKey, publicKeyBytes } from "@rtse/sdk";
+import { Keyring, RelayConnection, generateDeviceKey, publicKeyBytes } from "@rtse/sdk";
 
 const key = await generateDeviceKey();           // persist it (IndexedDB holds CryptoKeys)
 const relay = new RelayConnection({
@@ -40,13 +40,31 @@ const relay = new RelayConnection({
   deviceKey: key.privateKey,
   devicePublicKey: await publicKeyBytes(key.publicKey),
   onStatus: (s) => console.log(s),               // waiting-for-leader | connecting | online | offline | unauthorized
-  onError: (e) => console.error(e),              // RelayError kind: rollback | chain | auth | forbidden | relay
+  onError: (e) => console.error(e),              // RelayError kind: rollback | chain | fork | signature | crypto | key | auth | forbidden | relay
 });
-await relay.attach(doc);
+const keys = Keyring.create(doc.docId);          // the document key: share it with members, never with the relay
+await relay.attach(doc, keys);
 relay.start();
 ```
 
-Every entry from the relay is checked against the hash chain. A relay that tampers with, skips or rewinds history stops syncing for that doc, and your local data stays untouched. Only one tab per device connects (Web Locks); the others get updates through that tab.
+Updates and presence are encrypted end to end (XChaCha20-Poly1305) and every envelope is signed (Ed25519). For each entry the relay sends, the client checks the hash chain, the author's signature, that the author's `prev_hash` is part of its own history (fork detection), and the decryption. A relay that tampers with, skips, rewinds or forks history stops syncing for that doc, and your local data stays untouched. Only one tab per device connects (Web Locks); the others get updates through that tab.
+
+### Share and rotate keys
+
+```ts
+import { generateBoxKey, sealKeyring, openKeyring, boxKeyFromSeed } from "@rtse/sdk";
+
+const bobBox = await generateBoxKey();                          // on Bob's device; send bobBox.publicKey to Alice
+const sealed = await sealKeyring(keys, bobBox.publicKey);       // on Alice's device; any channel will do
+const bobKeys = await openKeyring(sealed, bobBox);              // on Bob's device
+
+keys.rotate();                                                  // after removing a member: new epoch for new updates
+// re-seal for the remaining members. A device missing the epoch gets RelayError kind "key";
+// add the key (bobKeys.add(epoch, key)), then relay.detach(docId) and relay.attach(doc, bobKeys) to resume.
+
+const recovery = await boxKeyFromSeed(secret32);                // a 32-byte secret the user writes down
+const backup = await sealKeyring(keys, recovery.publicKey);     // store anywhere, even on the relay
+```
 
 ## Parts
 

@@ -78,11 +78,13 @@ type ErrorMsg struct {
 
 // Envelope is what a client signs and the relay chains (spec §5). It travels as its
 // encoded bytes; the relay reads only the routing fields and never re-encodes it.
-// In phase 2, Ct holds the plaintext CRDT update and Nonce/Sig are empty (phase 3 fills them).
+// Ct is the XChaCha20-Poly1305 ciphertext of the CRDT update under document key epoch Key;
+// the relay cannot decrypt it, but it checks Sig (see VerifyEnvelope).
 type Envelope struct {
 	Doc      string `cbor:"doc"`
 	Device   []byte `cbor:"device"`
 	Seq      uint64 `cbor:"seq"`
+	Key      uint32 `cbor:"key"`
 	VV       []byte `cbor:"vv"`
 	PrevHash []byte `cbor:"prev_hash"`
 	Nonce    []byte `cbor:"nonce"`

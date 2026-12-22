@@ -1,7 +1,7 @@
 // Integration: the TypeScript client against the real Go relay binary.
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
@@ -12,6 +12,8 @@ import { MemoryStorage } from "../src/storage/memory.js";
 import { RelayConnection, RelayError, type RelayStatus } from "../src/relay.js";
 import { generateDeviceKey, keyFromSeed, mintToken, publicKeyBytes } from "../src/auth.js";
 import { toHex } from "../src/protocol.js";
+import { generateBoxKey, Keyring, openKeyring, sealKeyring } from "../src/crypto.js";
+import { CrdtDoc } from "../src/doc.js";
 
 const relayDir = resolve(fileURLToPath(new URL("../../../relay", import.meta.url)));
 const goBin = process.env.GO ?? (existsSync("D:/go/bin/go.exe") ? "D:/go/bin/go.exe" : "go");
@@ -41,7 +43,13 @@ afterEach(async () => {
   for (const p of procs) p.kill();
   procs.clear();
 });
-afterAll(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })); // Windows: relay.exe may still be closing
+afterAll(() => {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 });
+  } catch {
+    // shortcut: Windows can keep relay.exe locked after exit, leaving a temp dir behind; harmless
+  }
+});
 
 async function startRelay(opts: { addr?: string; db?: string; rootPub?: Uint8Array } = {}) {
   const db = opts.db ?? join(dir, `${randomUUID()}.db`);
@@ -62,7 +70,15 @@ async function device(can = ["read", "write:main"], tokenRoot = root) {
   return { key, pub, token };
 }
 
-async function client(url: string, docId: string, extra: { lock?: string | false; dev?: Awaited<ReturnType<typeof device>>; storage?: MemoryStorage } = {}) {
+// One document key per doc, shared by every member. Each client gets its own copy.
+const rings = new Map<string, Keyring>();
+const ringFor = (doc: string) => {
+  if (!rings.has(doc)) rings.set(doc, Keyring.create(doc));
+  const r = rings.get(doc)!;
+  return new Keyring(doc, r.entries(), r.current);
+};
+
+async function client(url: string, docId: string, extra: { lock?: string | false; dev?: Awaited<ReturnType<typeof device>>; storage?: MemoryStorage; keys?: Keyring } = {}) {
   const dev = extra.dev ?? (await device());
   const errors: unknown[] = [];
   const statuses: RelayStatus[] = [];
@@ -72,10 +88,11 @@ async function client(url: string, docId: string, extra: { lock?: string | false
     lock: extra.lock ?? false, backoff: { minMs: 50, maxMs: 200 },
     onError: (e) => errors.push(e), onStatus: (s) => statuses.push(s),
   });
-  await relay.attach(replica);
+  const keys = extra.keys ?? ringFor(docId);
+  await relay.attach(replica, keys);
   relay.start();
   cleanups.push(async () => { await relay.close(); await replica.close(); });
-  return { replica, relay, errors, statuses, dev };
+  return { replica, relay, errors, statuses, dev, keys };
 }
 
 const text = (r: Replica) => r.doc.loro.getText("t").toString();
@@ -214,7 +231,7 @@ describe.skipIf(!hasGo)("RelayConnection against the Go relay", () => {
       url: r.url, token: dev.token, deviceKey: dev.key.privateKey, devicePublicKey: dev.pub, lock: false,
       onPresence: (_doc, from, data) => seen.push(`${toHex(from).slice(0, 8)}:${new TextDecoder().decode(data)}`),
     });
-    await b.attach(replica);
+    await b.attach(replica, ringFor(doc));
     b.start();
     cleanups.push(async () => { await b.close(); await replica.close(); });
     const a = await client(r.url, doc);
@@ -237,5 +254,48 @@ describe.skipIf(!hasGo)("RelayConnection against the Go relay", () => {
     expect(second.relay.status).toBe("waiting-for-leader");
     await first.relay.close();
     await waitFor(() => second.relay.status === "online", "follower takes over");
+  });
+
+  it("the relay's database never holds plaintext, and its log passes the keyless audit", async () => {
+    const r = await startRelay();
+    const doc = randomUUID();
+    const marker = `SECRET-${randomUUID()}`;
+    const plain = new CrdtDoc();
+    plain.loro.getText("t").insert(0, marker);
+    plain.commit();
+    expect(Buffer.from(plain.exportSince()).includes(marker)).toBe(true); // unencrypted, the update would leak it
+
+    const a = await client(r.url, doc);
+    const b = await client(r.url, doc);
+    type(a.replica, marker);
+    await waitFor(() => text(b.replica) === marker, "b decrypts the update");
+    a.relay.sendPresence(doc, new TextEncoder().encode(marker));
+    await waitFor(async () => (await drained(a.replica)()), "stored");
+    await r.stop();
+
+    for (const f of [r.db, `${r.db}-wal`].filter(existsSync)) expect(readFileSync(f).includes(marker)).toBe(false);
+    const out = execFileSync(relayBin, ["audit", "-db", r.db], { encoding: "utf8" });
+    expect(out).toContain("1 documents verified");
+  });
+
+  it("key rotation: a member without the new key stops, then resumes once it is shared", async () => {
+    const r = await startRelay();
+    const doc = randomUUID();
+    const a = await client(r.url, doc);
+    const b = await client(r.url, doc);
+    type(a.replica, "one ");
+    await waitFor(() => text(b.replica) === "one ", "b reads epoch 1");
+
+    a.keys.rotate(); // e.g. a third member was removed
+    type(a.replica, "two");
+    await waitFor(() => b.errors.some((e) => (e as RelayError).kind === "key"), "b lacks epoch 2");
+    expect(text(b.replica)).toBe("one ");
+
+    const bBox = await generateBoxKey(); // b's key for receiving keyrings
+    const received = await openKeyring(await sealKeyring(a.keys, bBox.publicKey), bBox);
+    for (const [epoch, key] of received.entries()) b.keys.add(epoch, key);
+    b.relay.detach(doc);
+    await b.relay.attach(b.replica, b.keys);
+    await waitFor(() => text(b.replica) === "one two", "b resumes with epoch 2");
   });
 });

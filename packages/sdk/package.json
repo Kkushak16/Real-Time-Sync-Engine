@@ -21,6 +21,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@noble/ciphers": "^2.5.0",
     "@noble/hashes": "^2.5.1",
     "cbor-x": "^1.6.9",
     "loro-crdt": "^1.21.2"

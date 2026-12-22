@@ -46,7 +46,14 @@ export interface Storage {
 
   getCursor(docId: string): Promise<Cursor | null>;
 
-  setCursor(docId: string, cursor: Cursor): Promise<void>;
+  /**
+   * Store the cursor and, in the same transaction, the chain links (pos, hash) verified on
+   * the way to it. The links let the client check each envelope's prev_hash (fork detection).
+   */
+  setCursor(docId: string, cursor: Cursor, links?: Cursor[]): Promise<void>;
+
+  /** Position of a verified chain hash in this doc's log, or null if this device never saw it. */
+  chainPos(docId: string, hash: Uint8Array): Promise<number | null>;
 
   close(): Promise<void>;
 }

@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { chainHash, decode, decodeFrame, encodeFrame, fromHex, toHex } from "../src/protocol.js";
-import { keyFromSeed, mintToken } from "../src/auth.js";
+import { keyFromSeed, mintToken, sign } from "../src/auth.js";
+import { signingBytes, verifyEnvelope } from "../src/crypto.js";
+import type { Envelope } from "../src/protocol.js";
 
 // Shared with the Go relay (relay/internal/protocol/protocol_test.go), which generates it.
 const vectors = JSON.parse(readFileSync(fileURLToPath(new URL("../../../docs/spec/vectors.json", import.meta.url)), "utf8"));
@@ -36,6 +38,15 @@ describe("shared vectors with the Go relay", () => {
     const dev = await keyFromSeed(fromHex(vectors.token.DeviceSeed));
     const tok = await mintToken(root, { sub: dev.publicKey, kind: "human", docs: ["*"], can: ["read", "write:main"], exp: vectors.token.Exp });
     expect(toHex(tok)).toBe(vectors.token.Token);
+  });
+
+  it("an envelope signed by Go: same signing bytes and signature in TS, and it verifies", async () => {
+    const v = vectors.envelope;
+    const env = decode<Envelope>(fromHex(v.Env));
+    expect(toHex(signingBytes(env))).toBe(v.Signing);
+    const dev = await keyFromSeed(fromHex(v.DeviceSeed));
+    expect(toHex(await sign(dev.privateKey, signingBytes(env)))).toBe(v.Sig); // Ed25519 is deterministic
+    expect(await verifyEnvelope(env)).toBe(true);
   });
 
   it("rejects frames with a wrong length field", () => {

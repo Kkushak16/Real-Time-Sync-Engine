@@ -94,8 +94,12 @@ export class Replica {
     return this.storage.getCursor(this.docId);
   }
 
-  setCursor(c: Cursor): Promise<void> {
-    return this.storage.setCursor(this.docId, c);
+  setCursor(c: Cursor, links?: Cursor[]): Promise<void> {
+    return this.storage.setCursor(this.docId, c, links);
+  }
+
+  chainPos(hash: Uint8Array): Promise<number | null> {
+    return this.storage.chainPos(this.docId, hash);
   }
 
   /** Called after each local commit is durable and queued (the relay connection flushes then). */

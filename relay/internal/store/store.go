@@ -100,6 +100,24 @@ func (s *Store) Append(doc string, device []byte, seq uint64, ct, env []byte) (e
 	return e, false, tx.Commit()
 }
 
+// Docs lists every document that has a log.
+func (s *Store) Docs() ([]string, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT doc FROM log ORDER BY doc`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // Since returns entries with pos > after, in order, stopping at limit entries or about maxBytes.
 func (s *Store) Since(doc string, after uint64, limit, maxBytes int) ([]protocol.Entry, error) {
 	rows, err := s.db.Query(`SELECT pos, hash, env FROM log WHERE doc = ? AND pos > ? ORDER BY pos LIMIT ?`, doc, after, limit)

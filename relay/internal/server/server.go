@@ -23,13 +23,13 @@ const AuthDomain = "rtse/auth/v1"
 
 type Config struct {
 	RootKey          ed25519.PublicKey
-	MaxFrame         int           // spec §8: 1 MiB
-	UpdateRate       float64       // updates/s per connection
-	UpdateBurst      float64       // lets a reconnecting client flush its offline queue
-	PresenceRate     float64       // presence messages/s per connection
-	MaxPresence      int           // bytes per presence payload
-	MaxSubs          int           // subscribed docs per connection
-	SendQueue        int           // frames buffered per connection before it is dropped as too slow
+	MaxFrame         int     // spec §8: 1 MiB
+	UpdateRate       float64 // updates/s per connection
+	UpdateBurst      float64 // lets a reconnecting client flush its offline queue
+	PresenceRate     float64 // presence messages/s per connection
+	MaxPresence      int     // bytes per presence payload
+	MaxSubs          int     // subscribed docs per connection
+	SendQueue        int     // frames buffered per connection before it is dropped as too slow
 	HandshakeTimeout time.Duration
 	SyncBatchBytes   int // split catch-up into SYNC frames of about this size
 	Now              func() time.Time
@@ -328,6 +328,8 @@ func (c *conn) update(m protocol.Update) {
 		c.fail(protocol.CodeForbidden, "token lacks write:main", m.Doc, env.Seq)
 	case env.Doc != m.Doc || !bytes.Equal(env.Device, c.claims.Sub) || env.Seq == 0:
 		c.fail(protocol.CodeMalformed, "envelope doc, device or seq invalid", m.Doc, env.Seq)
+	case protocol.VerifyEnvelope(&env) != nil:
+		c.fail(protocol.CodeMalformed, "envelope signature invalid", m.Doc, env.Seq) // log holds only signed entries
 	case !c.updates.take():
 		c.fail(protocol.CodeRateLimited, "update rate exceeded", m.Doc, env.Seq)
 	default:
