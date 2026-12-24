@@ -139,7 +139,15 @@ function renderPeers() {
   for (const [k, p] of peers) if (Date.now() - p.seen > 6000) peers.delete(k);
   const label = (p: { name: string; caret: number; status?: string; agent: boolean }) =>
     p.agent ? `${p.name} (AI agent${p.status ? `, ${p.status}` : ""})` : `${p.name} (at ${p.caret})`;
-  $("peers").textContent = peers.size ? `Also here: ${[...peers.values()].map(label).join(", ")}` : "Nobody else here yet.";
+  const el = $("peers");
+  if (!peers.size) { el.innerHTML = '<span class="alone">Only you here. Share the link to invite someone.</span>'; return; }
+  el.replaceChildren(...[...peers.values()].map((p) => {
+    const pill = document.createElement("span");
+    pill.className = p.agent ? "peer agent" : "peer";
+    pill.textContent = p.agent ? `AI · ${p.name}` : p.name;
+    pill.title = label(p);
+    return pill;
+  }));
 }
 
 // Proposals (spec §12): an agent's edits arrive on a fork. Reviewing opens the fork through the relay,
@@ -177,6 +185,7 @@ async function showProposal(p: Proposal) {
   actions.className = "actions";
   const accept = document.createElement("button");
   accept.textContent = "Accept";
+  accept.className = "primary";
   const reject = document.createElement("button");
   reject.textContent = "Reject";
   actions.append(accept, reject);

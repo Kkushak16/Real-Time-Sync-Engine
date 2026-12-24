@@ -4,62 +4,100 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>RTSE notes demo</title>
+    <meta name="description" content="Private notes that sync live. End-to-end encrypted; the server never sees your text." />
     <link rel="icon" href="data:," />
     <style>
-      :root { font-family: system-ui, sans-serif; color-scheme: light dark; }
-      body { max-width: 1000px; margin: 2rem auto; padding: 0 1rem; }
-      .layout { display: grid; grid-template-columns: 14rem 1fr; gap: 1.5rem; }
-      @media (max-width: 640px) { .layout { grid-template-columns: 1fr; } }
-      #notes { list-style: none; padding: 0; margin: 0.5rem 0; }
-      #notes button { width: 100%; text-align: left; padding: 0.4rem 0.6rem; border: 0; border-radius: 6px; background: none; font: inherit; cursor: pointer; }
-      #notes button:hover { background: #8882; }
-      #notes button[aria-current] { background: #8884; font-weight: 600; }
-      #title { margin: 0 0 0.5rem; font-size: 1.25rem; }
-      header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; flex-wrap: wrap; }
-      #status { font-size: 0.9rem; padding: 0.15rem 0.6rem; border-radius: 999px; background: #8883; }
+      :root { font-family: system-ui, sans-serif; color-scheme: light dark; --line: #8885; --soft: #8882; }
+      body { max-width: 1200px; margin: 0 auto; padding: 1rem; line-height: 1.5; }
+      button { font: inherit; color: inherit; cursor: pointer; border-radius: 6px; border: 1px solid var(--line); background: none; padding: 0.5rem 0.9rem; min-height: 2.75rem; transition: background-color 150ms; }
+      button:hover { background: var(--soft); }
+      :focus-visible { outline: 2px solid #888a; outline-offset: 2px; }
+      .primary { background: #17704c; border-color: #17704c; color: #fff; font-weight: 600; }
+      .primary:hover { background: #125c3e; }
+      h2.label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.6; margin: 0 0 0.5rem; }
+
+      .intro { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.5rem 1.5rem; background: #8881; border-radius: 8px; padding: 0.6rem 1rem; font-size: 0.875rem; margin-bottom: 1.5rem; }
+      .intro p { margin: 0; opacity: 0.85; }
+      .intro ol { display: flex; gap: 1.25rem; margin: 0; padding: 0; list-style: none; counter-reset: step; font-weight: 500; }
+      .intro li { counter-increment: step; }
+      .intro li::before { content: counter(step); display: inline-grid; place-items: center; width: 1.3rem; height: 1.3rem; margin-right: 0.35rem; border-radius: 999px; background: var(--soft); font-size: 0.75rem; }
+
+      header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: 2rem; }
+      header .left, header .bar { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+      h1 { font-size: 1.25rem; margin: 0; }
+      h1 small { font-size: 0.8rem; font-weight: 400; opacity: 0.6; margin-left: 0.25rem; }
+      #peers { display: flex; gap: 0.35rem; flex-wrap: wrap; margin: 0; font-size: 0.8rem; }
+      .peer { padding: 0.1rem 0.6rem; border-radius: 999px; background: #8883; }
+      .peer.agent { background: #2a73; }
+      .alone { opacity: 0.6; }
+      #status { font-size: 0.8rem; font-weight: 500; padding: 0.2rem 0.7rem; border-radius: 999px; background: #8883; }
       #status[data-s="online"] { background: #2a73; }
       #status[data-s="offline"], #status[data-s="unauthorized"] { background: #c333; }
-      textarea { width: 100%; min-height: 50vh; font: 1rem/1.5 ui-monospace, monospace; padding: 0.75rem; box-sizing: border-box; }
-      #peers { font-size: 0.9rem; min-height: 1.5rem; }
-      .warn { font-size: 0.8rem; opacity: 0.7; }
-      #proposals { margin-top: 1.5rem; }
-      .proposal { border: 1px solid #8885; border-radius: 8px; padding: 0.75rem 1rem; margin: 0.75rem 0; }
-      .proposal h3 { margin: 0 0 0.25rem; font-size: 1rem; }
-      .proposal .meta { font-size: 0.85rem; opacity: 0.75; }
-      .proposal pre { white-space: pre-wrap; font: 0.95rem/1.5 ui-monospace, monospace; background: #8881; padding: 0.5rem; border-radius: 6px; }
+
+      .layout { display: grid; grid-template-columns: 1fr; gap: 1.5rem; }
+      @media (min-width: 768px) { .layout { grid-template-columns: 14rem 1fr; } .rail { grid-column: 2; } }
+      @media (min-width: 1200px) { .layout { grid-template-columns: 14rem 1fr 18rem; } .rail { grid-column: 3; } }
+
+      #new { width: 100%; text-align: left; }
+      #notes { list-style: none; padding: 0; margin: 0.5rem 0; }
+      #notes button { width: 100%; text-align: left; border: 0; }
+      #notes button[aria-current] { background: #8884; font-weight: 600; }
+      .hint { font-size: 0.75rem; opacity: 0.65; }
+
+      .card { border: 1px solid var(--line); border-radius: 8px; padding: 1.5rem; }
+      #title { margin: 0; font-size: 1.25rem; }
+      .card label { display: block; font-size: 0.75rem; opacity: 0.6; margin-bottom: 1rem; }
+      textarea { width: 100%; min-height: 55vh; box-sizing: border-box; font: 1rem/1.6 ui-monospace, monospace; color: inherit; background: none; border: 0; padding: 0; resize: vertical; }
+
+      #proposal-list { display: grid; gap: 1rem; }
+      .proposal { border: 1px solid var(--line); border-radius: 8px; padding: 1rem; }
+      .proposal h3 { margin: 0 0 0.25rem; font-size: 0.95rem; }
+      .proposal .meta { font-size: 0.75rem; opacity: 0.7; margin: 0 0 0.75rem; }
+      .proposal pre { white-space: pre-wrap; font: 0.85rem/1.45 ui-monospace, monospace; background: #8881; padding: 0.75rem; border-radius: 6px; margin: 0 0 1rem; }
+      .proposal .actions { display: flex; gap: 0.5rem; }
       ins { background: #2a74; text-decoration: none; }
       del { background: #c335; }
-      .proposal button { margin-right: 0.5rem; }
+
+      footer { margin-top: 3rem; padding-top: 1.5rem; border-top: 1px solid var(--soft); font-size: 0.75rem; opacity: 0.6; }
+      @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
     </style>
   </head>
   <body>
+    <div class="intro">
+      <p>Private notes that sync live. End-to-end encrypted; the server never sees your text.</p>
+      <ol aria-label="How to try it"><li>Write</li><li>Copy invite link</li><li>Watch it sync</li></ol>
+    </div>
     <header>
-      <h1>RTSE <small id="who"></small></h1>
+      <div class="left">
+        <h1>RTSE <small id="who"></small></h1>
+        <p id="peers" aria-live="polite"></p>
+      </div>
       <span class="bar">
-        <button id="share" type="button" title="Anyone with this link can read and edit these notes">Copy invite link</button>
+        <button id="share" class="primary" type="button" title="Anyone with this link can read and edit these notes">Copy invite link</button>
         <span id="status" role="status">starting</span>
       </span>
     </header>
     <div class="layout">
       <nav aria-labelledby="notes-h">
-        <h2 id="notes-h">Notes</h2>
-        <button id="new" type="button">New note</button>
+        <h2 id="notes-h" class="label">Notes</h2>
+        <button id="new" type="button">+ New note</button>
         <ul id="notes"></ul>
-        <p class="warn">Most recently edited first. The 50 newest stay synced; others load when opened.</p>
+        <p class="hint">Most recently edited first. The 50 newest stay synced; others load when opened.</p>
       </nav>
-      <main>
+      <main class="card">
         <h2 id="title"></h2>
-        <label for="body">Shared note (synced through the relay; works offline)</label>
-        <textarea id="body" spellcheck="false"></textarea>
-        <p id="peers" aria-live="polite"></p>
+        <label for="body">Shared note · synced through the relay · works offline</label>
+        <textarea id="body" spellcheck="false" placeholder="Start writing…"></textarea>
+      </main>
+      <aside class="rail">
         <section id="proposals" aria-labelledby="proposals-h">
-          <h2 id="proposals-h">Proposals</h2>
-          <p id="no-proposals">No proposals. An AI agent's edits land here for review; it cannot change the note directly.</p>
+          <h2 id="proposals-h" class="label">Proposals</h2>
+          <p id="no-proposals" class="hint">No proposals. An AI agent's edits land here for review; it cannot change the note directly.</p>
           <div id="proposal-list"></div>
         </section>
-      </main>
+      </aside>
     </div>
-    <p class="warn">Notes are end-to-end encrypted: the key is in this page's link (after the #), which your browser never sends to the server. Anyone with the link can read and edit. Demo data may be deleted at any time.</p>
+    <footer>Notes are end-to-end encrypted: the key is in this page's link (after the #), which your browser never sends to the server. Anyone with the link can read and edit. Demo data may be deleted at any time.</footer>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>
