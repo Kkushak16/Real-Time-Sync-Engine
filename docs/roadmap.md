@@ -104,3 +104,12 @@ Week estimates assume part-time work. They are guesses, not measurements.
 - [x] Recency windows: sync only the N most recent documents; fetch others on demand
 - [x] `SUBSCRIBE` shape for collections and windows: unchanged; a window is ordinary subscriptions (ADR-0009)
 - [x] Exit test: a 10k-document workspace syncs only a 50-document window; convergence holds (`relay.test.ts`, "partial sync")
+
+## Phase 7 checklist
+
+- [x] Notes demo on partial sync: note list from the encrypted index, new notes, per-note presence and proposals
+- [x] `docker compose up` runs the relay, a one-shot key setup and the demo; checked in two browsers, across a relay restart, and with `relay audit`
+- [x] Chaos test: relay crashes mid-stream, a device leaves and returns, compaction every 20 entries; all replicas converge and the log audits. It found three compaction bugs, all fixed (protocol v0.7)
+- [x] Relay benchmark (`bench/relay.mjs`) and [benchmark report](benchmark-report.md)
+- [x] Docs: README quick start, spec v0.7
+- [ ] Public demo: needs a host (the relay is one container with a volume) and a decision on who may get keys

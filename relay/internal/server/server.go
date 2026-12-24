@@ -321,6 +321,9 @@ func (c *conn) subscribe(m protocol.Subscribe) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	head, _, err := c.srv.store.Head(m.Doc)
+	if err == nil {
+		err = c.srv.store.AddReplica(m.Doc, c.claims.Sub, c.srv.cfg.Now()) // before it can send edits (spec §11)
+	}
 	if err != nil {
 		c.fail(protocol.CodeMalformed, "storage error", m.Doc, 0)
 		return

@@ -2,7 +2,22 @@
 
 A local-first sync engine where **the server only ever sees ciphertext** and **AI agents are scoped, auditable collaborators**.
 
-> Status: **Phase 6 complete**: partial sync. A workspace of 10,000 documents syncs only its encrypted index and the 50 most recently updated documents; any other document is fetched when opened. The relay sees MAC-tagged ids, never names or titles. Phases 1–5 built the blind relay, end-to-end encryption, fleet-aware compaction and AI agents on forks. **Phase 7** (demo and launch) is next. See [docs/roadmap.md](docs/roadmap.md).
+> Status: **all seven phases built** (protocol v0.7). The roadmap is in [docs/roadmap.md](docs/roadmap.md); measured numbers are in [docs/benchmark-report.md](docs/benchmark-report.md).
+
+## Try it
+
+```bash
+docker compose up --build
+```
+
+Open the two links the `keys` service prints (one for alice, one for bob). Then:
+- type in both windows;
+- add notes;
+- stop the relay with `docker compose stop relay`, keep typing, and start it again with `docker compose start relay`.
+
+The relay's database holds only ciphertext. To check its hash chain, run `docker compose exec relay relay audit -db /data/relay.db`.
+
+To let Claude propose edits, run `npm run demo` instead (it needs Node and Go). It prints a `claude --mcp-config ...` command. The agent can only write to a fork, and you accept or reject its diff in the page.
 
 ## Why another sync engine?
 
@@ -28,7 +43,7 @@ None of these ideas is new on its own. secsync already relays E2E-encrypted CRDT
 | CRDT core | [Loro](https://loro.dev) (Rust, JS/WASM bindings) |
 | Client SDK | TypeScript; IndexedDB (browser), SQLite (Node) |
 | Relay | Go + WebSocket; SQLite append-only log |
-| Crypto | libsodium: XChaCha20-Poly1305, Ed25519, X25519 |
+| Crypto | XChaCha20-Poly1305 and BLAKE2b (`@noble`), Ed25519 and X25519 (WebCrypto) |
 | Auth | Ed25519-signed capability tokens |
 | AI bridge | MCP server |
 
@@ -39,19 +54,22 @@ The reasons for each choice are in [docs/adr/](docs/adr/).
 ```
 docs/
   roadmap.md            phases and exit criteria
-  spec/protocol.md      wire protocol v0.1
+  spec/protocol.md      wire protocol v0.7
   threat-model.md       what the relay can and cannot learn
   adr/                  architecture decision records
   research/             benchmarks, claim verification, prior art
-packages/sdk/           TypeScript client SDK (Loro, storage, outbox, tabs, relay connection)
-relay/                  Go relay (WebSocket, SQLite hash-chained log, tokens, limits)
-examples/notes/         two-browser demo (dev only)
-bench/                  CRDT benchmarks (Yjs vs Automerge vs Loro)
+  benchmark-report.md   every measured number in one place
+packages/sdk/           TypeScript client SDK (Loro, storage, outbox, tabs, relay, encryption, forks, workspaces)
+packages/mcp/           MCP server: AI agents propose edits on forks
+relay/                  Go relay (WebSocket, SQLite hash-chained log, tokens, limits, compaction, audit)
+examples/notes/         notes demo (dev only; `docker compose up` or `npm run demo`)
+bench/                  benchmarks: CRDT baselines, compaction, relay latency
+compose.yaml            relay + demo in Docker
 ```
 
 ## Develop
 
-Needs Node ≥ 22.5 and Go ≥ 1.24.
+Needs Node ≥ 22.5 and Go ≥ 1.27.
 
 ```bash
 npm install
@@ -60,7 +78,7 @@ cd relay && go test ./...         # relay tests
 npm run demo                      # two-browser demo: open the two printed URLs
 ```
 
-## Run the baseline benchmark
+## Run the benchmarks
 
 ```bash
 cd bench
@@ -68,6 +86,8 @@ npm install
 npm run bench          # 20k ops; writes results/baseline-<date>.json
 npm run bench:quick    # 2k ops
 npm run bench:structured  # map + rich-text workloads
+npm run bench:compaction  # what compaction saves
+npm run bench:relay       # latency and catch-up against the real relay (run `npm run build` at the root first)
 ```
 
 ## License

@@ -293,6 +293,7 @@ export class RelayConnection {
   private subscribe(st: DocState): void {
     if (st.halted) return;
     st.firstSync = true;
+    st.lastReport = undefined; // a REPORT can die with the old connection: always report again
     this.send(T.Subscribe, {
       doc: st.replica.docId,
       vv: st.replica.doc.version(),

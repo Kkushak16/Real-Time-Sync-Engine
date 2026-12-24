@@ -1,0 +1,10 @@
+.git
+**/node_modules
+**/dist
+graphify-out
+bench
+docs
+examples/notes/demo.db*
+examples/notes/relay-demo*
+examples/notes/demo-keys.json
+examples/notes/mcp.json

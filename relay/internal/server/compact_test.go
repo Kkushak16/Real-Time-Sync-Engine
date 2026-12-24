@@ -158,3 +158,30 @@ func TestReportsNeedSubscription(t *testing.T) {
 	a.send(protocol.TypeReport, protocol.Report{Doc: "d", VV: []byte{1}})
 	a.expectError(protocol.CodeForbidden)
 }
+
+// A replica that subscribed but hasn't reported (its REPORT may have died with a relay crash)
+// may hold edits on any history: no compaction until it reports (found by the chaos test).
+func TestSilentReplicaBlocksCompaction(t *testing.T) {
+	e := newEnv(t, Config{CompactEvery: 3})
+	b := e.connect("read") // read-only, so the request goes to a
+	b.subscribe("d", 0, nil)
+	a := e.connect("read", "write:main")
+	a.subscribe("d", 0, nil)
+	a.send(protocol.TypeReport, protocol.Report{Doc: "d", VV: []byte("vv-a")})
+	for i := 0; i < 3; i++ {
+		a.update("d", string(rune('a'+i)))
+		var ack protocol.Ack
+		a.expect(protocol.TypeAck, &ack)
+	}
+	b.send(protocol.TypeReport, protocol.Report{Doc: "d", VV: []byte("vv-b")})
+	var req protocol.CompactReq
+	a.expect(protocol.TypeCompactReq, &req)
+	if len(req.Reports) != 2 {
+		t.Fatalf("the request must wait for b's report and carry both: %+v", req.Reports)
+	}
+	for _, r := range req.Reports {
+		if len(r.VV) == 0 {
+			t.Fatalf("a request went out while a replica had no report: %+v", req.Reports)
+		}
+	}
+}

@@ -1,6 +1,6 @@
 import {
-  IndexedDbStorage, Keyring, MemoryStorage, RelayConnection, Replica, generateDeviceKey, keyFromSeed, keyringFor, mintToken,
-  openFork, previewMerge, publicKeyBytes, type Proposal,
+  IndexedDbStorage, Keyring, MemoryStorage, RelayConnection, Replica, Workspace, generateDeviceKey, keyFromSeed, keyringFor,
+  mintToken, openFork, previewMerge, publicKeyBytes, type Proposal,
 } from "@rtse/sdk";
 
 // Everything comes from the URL hash printed by start.mjs: #relay=...&root=...&key=...&name=alice
@@ -9,7 +9,7 @@ const params = new URLSearchParams(location.hash.slice(1));
 const relayUrl = params.get("relay") ?? "ws://127.0.0.1:8787";
 const rootSeed = params.get("root");
 const name = params.get("name") ?? "anon";
-const docId = params.get("doc") ?? "demo-notes";
+const wsId = params.get("ws") ?? "notes";
 const $ = <E extends HTMLElement>(id: string) => document.getElementById(id) as E;
 $("who").textContent = `as ${name}`;
 const docKey = params.get("key");
@@ -18,46 +18,92 @@ const fromHexStr = (h: string) => Uint8Array.from(h.match(/../g)!, (x) => parseI
 
 // Each name is its own "device": its own storage, key and leader lock. Tabs with the same name share them.
 const storage = await IndexedDbStorage.open(`rtse-demo-${name}`);
-const replica = await Replica.open({ docId, storage });
 const device = await loadDeviceKey(name);
 const pub = await publicKeyBytes(device.publicKey);
 const root = await keyFromSeed(fromHexStr(rootSeed));
-const token = await mintToken(root, { sub: pub, kind: "human", docs: ["*"], can: ["read", "write:main"], exp: Math.floor(Date.now() / 1000) + 3600 });
+const token = await mintToken(root, { sub: pub, kind: "human", docs: [`${wsId}/*`], can: ["read", "write:main"], exp: Math.floor(Date.now() / 1000) + 3600 });
 
 const relay = new RelayConnection({
   url: relayUrl, token, deviceKey: device.privateKey, devicePublicKey: pub, lock: `rtse:relay:${name}`,
   onStatus: (s) => { $("status").textContent = s; $("status").dataset.s = s; },
   onError: (e) => console.error(e),
-  onPresence: (_doc, from, data, kind) => {
+  onPresence: (doc, from, data, kind) => {
+    if (doc !== cur?.replica.docId) return;
     const p = JSON.parse(new TextDecoder().decode(data)) as { name: string; caret: number; status?: string };
     peers.set(hex(from), { ...p, agent: kind === "agent", seen: Date.now() });
     renderPeers();
   },
   onProposal: (p) => void onProposal(p),
 });
-const keys = new Keyring(docId, [[1, fromHexStr(docKey)]], 1);
-await relay.attach(replica, keys);
 relay.start();
+// Partial sync (spec §13): the workspace index plus the 50 most recently edited notes stay synced;
+// any other note is fetched when opened. The relay sees "notes/<tag>" ids, never titles.
+const keys = new Keyring(wsId, [[1, fromHexStr(docKey)]], 1);
+const ws = await Workspace.open({ id: wsId, keys, storage, relay, tabs: true });
+if (!ws.list().length) ws.touch("Welcome", "Welcome", 0);
+
+let cur: { name: string; replica: Replica; unsub: () => void } | undefined; // the open note
+
+// The note list comes from the encrypted index; it updates live when anyone adds or edits a note.
+const list = $<HTMLUListElement>("notes");
+function renderList() {
+  list.replaceChildren(...ws.list().map((e) => {
+    const li = document.createElement("li");
+    const b = document.createElement("button");
+    b.textContent = e.title;
+    if (e.name === cur?.name) b.setAttribute("aria-current", "true");
+    b.onclick = () => void select(e.name);
+    li.append(b);
+    return li;
+  }));
+}
+ws.index.doc.loro.subscribe(renderList);
+$("new").onclick = () => {
+  const title = prompt("Title of the new note")?.trim();
+  if (!title) return;
+  const noteName = crypto.randomUUID().slice(0, 8);
+  ws.touch(noteName, title);
+  void select(noteName);
+};
 
 // Textarea <-> Loro text. LoroText.update diffs the new value against the current text.
 const ta = $<HTMLTextAreaElement>("body");
-const text = replica.doc.loro.getText("body");
+const text = () => cur!.replica.doc.loro.getText("body");
 const render = () => {
-  if (ta.value === text.toString()) return;
+  if (!cur || ta.value === text().toString()) return;
   const caret = ta.selectionStart;
-  ta.value = text.toString();
+  ta.value = text().toString();
   ta.selectionStart = ta.selectionEnd = Math.min(caret, ta.value.length);
 };
-render();
-replica.doc.loro.subscribe((e) => { if (e.by !== "local") render(); });
+let touched = 0;
 ta.addEventListener("input", () => {
-  text.update(ta.value);
-  replica.commit();
+  if (!cur) return;
+  text().update(ta.value);
+  cur.replica.commit();
+  if (Date.now() - touched > 5000) { touched = Date.now(); ws.touch(cur.name); } // move it up the list, at most every 5 s
 });
+
+async function select(noteName: string) {
+  if (cur?.name === noteName) return;
+  if (cur) { cur.unsub(); ws.close(cur.name); }
+  for (const [fork, r] of reviews) { relay.detach(fork); await r.fork.close(); }
+  reviews.clear();
+  $("proposal-list").replaceChildren();
+  $("no-proposals").hidden = false;
+  peers.clear();
+  const replica = await ws.open(noteName);
+  cur = { name: noteName, replica, unsub: replica.doc.loro.subscribe((e) => { if (e.by !== "local") render(); }) };
+  $("title").textContent = ws.list().find((e) => e.name === noteName)?.title ?? noteName;
+  ta.value = "";
+  render();
+  renderList();
+  renderPeers();
+  for (const p of proposals.values()) if (p.doc === replica.docId) void showProposal(p);
+}
 
 // Presence: name + caret, every 2 s and on caret moves. Peers disappear after 6 s of silence.
 const peers = new Map<string, { name: string; caret: number; status?: string; agent: boolean; seen: number }>();
-const sendPresence = () => relay.sendPresence(docId, new TextEncoder().encode(JSON.stringify({ name, caret: ta.selectionStart })));
+const sendPresence = () => cur && relay.sendPresence(cur.replica.docId, new TextEncoder().encode(JSON.stringify({ name, caret: ta.selectionStart })));
 document.addEventListener("selectionchange", sendPresence);
 setInterval(() => { sendPresence(); renderPeers(); }, 2000);
 function renderPeers() {
@@ -69,8 +115,15 @@ function renderPeers() {
 
 // Proposals (spec §12): an agent's edits arrive on a fork. Reviewing opens the fork through the relay,
 // so the diff updates live while the agent works; Accept merges it as this device's own signed update.
+// Proposals for every synced note are kept; the panel shows the open note's.
+const proposals = new Map<string, Proposal>(); // by fork id
 const reviews = new Map<string, { fork: Replica; el: HTMLElement; p: Proposal }>();
 async function onProposal(p: Proposal) {
+  proposals.set(p.fork, p);
+  if (p.doc === cur?.replica.docId) await showProposal(p);
+}
+async function showProposal(p: Proposal) {
+  const replica = cur!.replica;
   const existing = reviews.get(p.fork);
   if (p.state !== "open") {
     if (existing) {
@@ -111,14 +164,14 @@ async function onProposal(p: Proposal) {
   show();
   accept.onclick = async () => {
     await replica.merge(previewMerge(replica.doc, fork.doc).update);
-    relay.resolve(docId, p.fork, "accepted");
+    relay.resolve(replica.docId, p.fork, "accepted");
   };
-  reject.onclick = () => relay.resolve(docId, p.fork, "rejected");
+  reject.onclick = () => relay.resolve(replica.docId, p.fork, "rejected");
 }
 
 // The note's text after the merge, with Loro's text delta shown as <ins>/<del>.
 function renderDiff(pre: HTMLElement, preview: ReturnType<typeof previewMerge>) {
-  const before = Array.from(text.toString());
+  const before = Array.from(text().toString());
   const change = preview.diff.find(([, d]) => d.type === "text")?.[1];
   pre.replaceChildren();
   if (!change || change.type !== "text") return void (pre.textContent = "(no changes yet)");
@@ -136,6 +189,8 @@ function renderDiff(pre: HTMLElement, preview: ReturnType<typeof previewMerge>) 
   }
   add(null, before.slice(i).join(""));
 }
+
+await select(ws.list()[0].name);
 
 function hex(b: Uint8Array) {
   return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");

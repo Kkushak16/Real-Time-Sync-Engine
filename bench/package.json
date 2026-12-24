@@ -2,12 +2,13 @@
   "name": "rtse-bench",
   "private": true,
   "type": "module",
-  "description": "Benchmarks: CRDT baselines (phases 0-1), compaction (phase 4)",
+  "description": "Benchmarks: CRDT baselines (phases 0-1), compaction (phase 4), relay (phase 7)",
   "scripts": {
     "bench": "node crdt-baseline.mjs",
     "bench:quick": "node crdt-baseline.mjs --ops 2000 --offline 200",
     "bench:structured": "node structured-baseline.mjs",
-    "bench:compaction": "node compaction.mjs"
+    "bench:compaction": "node compaction.mjs",
+    "bench:relay": "node relay.mjs"
   },
   "dependencies": {
     "@automerge/automerge": "^3.0.0",

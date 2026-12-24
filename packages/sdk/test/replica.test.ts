@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { Replica } from "../src/replica.js";
 import { MemoryStorage } from "../src/storage/memory.js";
 import { SqliteStorage } from "../src/storage/sqlite.js";
+import { CrdtDoc } from "../src/doc.js";
 
 const dir = mkdtempSync(join(tmpdir(), "rtse-replica-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -136,6 +137,24 @@ describe("Replica: cross-tab sync (BroadcastChannel)", () => {
     type(r, "still works");
     expect(text(r)).toBe("still works");
     evil.close();
+    await r.close();
+  });
+});
+
+describe("safeVersion (spec §11)", () => {
+  it("counts a commit whose outbox write is still in flight (found by the chaos test)", async () => {
+    const storage = new MemoryStorage();
+    const append = storage.appendLocal.bind(storage);
+    storage.appendLocal = async (doc, u) => { await new Promise((r) => setTimeout(r, 50)); return append(doc, u); };
+    const r = await Replica.open({ docId: "d", storage, channel: false });
+    r.doc.loro.getText("t").insert(0, "a");
+    r.commit(); // queued; depends on nothing
+    const other = new CrdtDoc();
+    other.loro.getText("t").insert(0, "x");
+    other.commit();
+    r.doc.import(other.exportSince()); // arrives while the write above is still pending
+    // The queued edit was made without "x": history up to "x" must not count as safe to cut.
+    expect(CrdtDoc.covers(await r.safeVersion(), other.version())).toBe(false);
     await r.close();
   });
 });

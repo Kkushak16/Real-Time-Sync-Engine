@@ -1,0 +1,60 @@
+# Benchmark report
+
+Every measured number in this project, in one place. The details and the method for each table are in [research/benchmarks.md](research/benchmarks.md). The raw output is in [`bench/results/`](../bench/results/).
+
+All runs: one Windows 11 laptop, Node v24.15.0, Go 1.27.5, one run per workload unless noted. Treat them as orders of magnitude, not as guarantees.
+
+## 1. Choosing the CRDT (phase 0–1)
+
+20,000 keystroke-sized edits on one text field (seed 42), then 1,000 offline edits on each of two replicas.
+
+| Metric | Yjs | Automerge | Loro |
+|---|---:|---:|---:|
+| Local edits/sec | 127,065 | 11,083 | 123,001 |
+| Cold load from snapshot (ms) | 29.0 | 106.6 | **4.8** |
+| Reconnect delta (bytes) | 29,377 | 207,468 | **9,907** |
+
+Loro is as fast as Yjs, sends reconnect deltas 3× smaller and loads 6× faster. It also leads on rich text, and it sends the smallest deltas on maps too ([research/benchmarks.md](research/benchmarks.md#structured-workloads-phase-1-2026-12-23-10k-ops)). That is why we chose it ([ADR-0001](adr/0001-loro-crdt.md)).
+
+## 2. Fleet-aware compaction (phase 4)
+
+What a new device downloads and how long it takes to open (median of 5), after 100,000 edits:
+
+| Workload | Whole log | Shallow snapshot | Smaller by |
+|---|---:|---:|---:|
+| Rich text | 9.5 MB, 1,192 ms | 470 KB, 3.8 ms | 20× |
+| Map (1,000 keys) | 9.2 MB, 1,179 ms | 2.7 KB, 0.2 ms | 3,400× |
+
+If one replica stops halfway, the snapshot must keep everything after that point, which costs about half the savings. `-max-offline` limits how long a silent replica can hold compaction back.
+
+## 3. End to end through the relay (phase 7)
+
+`npm run bench:relay` (`bench/relay.mjs`): the SDK against the real Go relay over loopback, with encryption, signatures and hash-chain checks on. Results: `bench/results/relay-2026-12-24.json`.
+
+| Measure | Result |
+|---|---:|
+| Keystroke on device A to text on device B, p50 / p95 / p99 (500 edits) | 15 / 49 / 94 ms |
+| New device opens a document with 1,000 updates: no compaction | 1,908 ms |
+| The same with compaction (every 200 entries) | **34 ms** (56× faster) |
+| New device opens a 10,000-document workspace: index + 50-document window, all synced | 547 ms |
+
+- **Latency** includes encryption, signing, the relay's signature and chain checks, and a SQLite write, all on one machine. The bench polls every 1 ms, and Windows timers are coarse (often 15 ms). So these numbers are an upper bound, not the protocol's own cost. Over a real network, add the round trip.
+- **Catch-up** is where compaction pays: the new device downloads one snapshot instead of verifying and decrypting 1,000 entries.
+- **Partial sync:** a new device is usable in about half a second, however many documents the workspace holds beyond its window. The 10,000-entry index is the largest single download.
+- The relay limits each connection to 50 updates/s, with bursts of up to 1,000. The latency test pauses to stay under that, so throughput is not measured here.
+
+## 4. Correctness under failure (phase 7)
+
+These are not speed numbers, but they matter more:
+
+- **Chaos test** (`relay.test.ts`, "chaos"):
+  - Setup: three devices plus one that keeps leaving and coming back. The relay crashes and restarts at random, and compaction runs every 20 entries.
+  - It checks that every replica converges and that the relay's log passes `relay audit`.
+  - Before protocol v0.7, about 1 run in 15–40 ended with an honest device wrongly evicted. After the three fixes, it passed 150 runs in a row.
+- **Phase 6 exit test:** a 10,000-document workspace syncs only its 50-document window, converges, and leaves no names or titles in the relay's database.
+
+## What is not measured
+
+- Memory use. Heap figures in Node are too noisy without isolation.
+- Many devices on one document (fan-out), and many documents on one relay.
+- Real networks: packet loss, high latency, mobile devices.

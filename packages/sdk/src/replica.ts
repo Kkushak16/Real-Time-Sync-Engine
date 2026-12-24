@@ -104,7 +104,11 @@ export class Replica {
 
   /** Oldest version this replica's queued or future updates can depend on (spec §11). */
   async safeVersion(): Promise<Uint8Array> {
-    return this.doc.safeVersion((await this.pending()).map((p) => p.update));
+    // Read the version before waiting: commits made later depend on at least this version.
+    // Commits made earlier may still be in the write queue, so wait for them to show in pending().
+    const now = this.doc.version();
+    await this.writes;
+    return CrdtDoc.minVersion([now, this.doc.safeVersion((await this.pending()).map((p) => p.update))]);
   }
 
   /** Called after each local commit is durable and queued (the relay connection flushes then). */

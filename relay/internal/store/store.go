@@ -214,6 +214,15 @@ func (s *Store) PutReport(doc string, device, vv []byte, seen time.Time) error {
 	return err
 }
 
+// AddReplica records that device follows doc, with an empty report if it has none yet. An empty
+// report blocks compaction until the device's real one arrives (or it goes silent past max-offline):
+// its queued edits may depend on any history, and a REPORT can be lost when the relay crashes.
+func (s *Store) AddReplica(doc string, device []byte, seen time.Time) error {
+	_, err := s.db.Exec(`INSERT INTO reports (doc, device, vv, seen) VALUES (?, ?, x'', ?)
+		ON CONFLICT (doc, device) DO NOTHING`, doc, device, seen.Unix())
+	return err
+}
+
 // Report is one device's latest safe version.
 type Report struct {
 	Device []byte

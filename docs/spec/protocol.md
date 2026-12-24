@@ -1,6 +1,6 @@
-# Sync Protocol v0.6
+# Sync Protocol v0.7
 
-Status: **frozen 2026-12-24 (v0.6).** Changes need a new version and a changelog entry. Implemented by `relay/` (Go) and `packages/sdk` (TypeScript). The two implementations are checked against shared test vectors in [`vectors.json`](vectors.json).
+Status: **frozen 2026-12-25 (v0.7).** Changes need a new version and a changelog entry. Implemented by `relay/` (Go) and `packages/sdk` (TypeScript). The two implementations are checked against shared test vectors in [`vectors.json`](vectors.json).
 
 ## 1. Transport
 
@@ -175,8 +175,8 @@ Each failure stops syncing the document with that error kind. Entries verified b
 
 The relay cannot read documents, so a client builds the compacted state and the relay only stores it (ADR-0004).
 
-- **Safe version.** A client's safe version is the oldest version it may still need to merge: the minimum of its document version and the start version of every queued, unacknowledged update. It only grows.
-- **REPORT.** A client sends `REPORT {doc, vv}` with its safe version after its first `SYNC` (before any `UPDATE`) and whenever that version changes, at most once a second. The relay stores `(doc, device, vv, seen)`. A report needs a subscription (`4403`) and fits in 4 KiB (`4413`).
+- **Safe version.** A client's safe version is the oldest version it may still need to merge: the minimum of its document version and the start version of every queued, unacknowledged update. It only grows. A commit counts as queued from the moment it is made, even if writing it to local storage hasn't finished.
+- **REPORT.** A client sends `REPORT {doc, vv}` with its safe version after **every** `SYNC` catch-up (before any `UPDATE`), including on reconnect, and whenever that version changes, at most once a second. A report sent just before the relay crashed may be lost, so a client never skips the report after a catch-up. The relay stores `(doc, device, vv, seen)`. On `SUBSCRIBE` it also stores an **empty report** for a device it has none for. An empty report means "may hold edits on any history". The relay sends no `COMPACT_REQ` while a report within `max-offline` is empty. A report needs a subscription (`4403`) and fits in 4 KiB (`4413`).
 - **Trigger.** The relay asks for compaction when `head − upto ≥ compact-every` (default 1,000) or, when `compact-age` is set, when the oldest unpruned entry is older than that. Only one request per document is outstanding; it expires after 1 minute.
 - **COMPACT_REQ.** The relay sends `{doc, id, reports}` to one subscribed `write:main` client. `reports` lists every device seen within `max-offline` (default 30 days). Devices silent for longer are left out: they are **evicted**.
 - **The compactor** takes the minimum of its own fresh safe version and the other reports: that is the root. It builds a Loro shallow snapshot rooted there, so every listed device can still merge its queue. It answers `COMPACT_PUT {doc, id, snap}` with `upto` = its cursor `pos`. If there is nothing to cut, or on any error, it **declines** with an empty `snap`.
@@ -215,6 +215,13 @@ A workspace is many documents that share one key ring, plus an encrypted index o
 - **Grants.** A token `docs` entry `w/*` covers every document whose main id starts with `w/`, and their forks.
 
 ## Changelog
+
+- **v0.7 (2026-12-25):** fixes a compaction race found by the chaos test.
+  1. On `SUBSCRIBE`, the relay stores an empty report for a device that has none. No compaction runs while one is empty (§11).
+  2. Clients report after every `SYNC` catch-up, not only the first.
+  3. A client's safe version includes commits whose outbox writes are still in flight (SDK fix; the definition is unchanged).
+  Before this, a device that edited before its first report reached the relay (for example, because the relay crashed) could be compacted past and evicted.
+
 
 - **v0.6 (2026-12-24):** partial sync (ADR-0009).
   1. Workspace document ids `w/<tag>` derived with a keyed MAC (`"rtse/doctag/v1"`).

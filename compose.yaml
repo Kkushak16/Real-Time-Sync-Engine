@@ -1,0 +1,28 @@
+# docker compose up, then open the two links the "keys" service prints.
+services:
+  keys:
+    build: ./relay
+    entrypoint: ["sh", "/demo/init.sh"]
+    volumes:
+      - keys:/keys
+      - ./examples/notes/docker/init.sh:/demo/init.sh:ro
+  relay:
+    build: ./relay
+    entrypoint: ["sh", "-c", 'exec relay serve -addr :8787 -db /data/relay.db -root-pub "$$(cat /keys/root.pub)"']
+    depends_on:
+      keys:
+        condition: service_completed_successfully
+    ports: ["8787:8787"]
+    volumes:
+      - keys:/keys:ro
+      - data:/data
+    restart: unless-stopped
+  web:
+    build:
+      context: .
+      dockerfile: examples/notes/Dockerfile
+    ports: ["8080:80"]
+    depends_on: [relay]
+volumes:
+  keys:
+  data:

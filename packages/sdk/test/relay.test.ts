@@ -566,3 +566,57 @@ describe.skipIf(!hasGo)("partial sync (spec §13)", () => {
     expect(String(outsider.errors[0])).toMatch(/4403: token lacks read/);
   });
 });
+
+describe.skipIf(!hasGo)("chaos", () => {
+  // Seeded, so a failure replays: CHAOS_SEED=<n> npm test.
+  const seed = Number(process.env.CHAOS_SEED ?? Date.now() % 100_000);
+  let s = seed;
+  const rand = () => ((s = (s * 1_103_515_245 + 12_345) % 2 ** 31) / 2 ** 31);
+
+  it(`relay crashes, a device going offline and compaction still converge (seed ${seed})`, async () => {
+    const args = ["-compact-every", "20"];
+    let r = await startRelay({ args });
+    const doc = randomUUID();
+    const clients = [await client(r.url, doc), await client(r.url, doc), await client(r.url, doc)];
+    const flaky = { storage: new MemoryStorage(), dev: await device() };
+    let away = await client(r.url, doc, flaky);
+    let typed = 0;
+    const edit = (c: { replica: Replica }) => {
+      const t = c.replica.doc.loro.getText("t");
+      t.insert(Math.floor(rand() * (t.length + 1)), "abcdefghij"[Math.floor(rand() * 10)]);
+      c.replica.commit();
+      typed++;
+    };
+
+    for (let round = 0; round < 12; round++) {
+      for (let i = 0; i < 8; i++) edit(clients[Math.floor(rand() * clients.length)]);
+      edit(away);
+      const roll = rand();
+      if (roll < 0.3) {
+        await r.stop(); // crash mid-stream: in-flight updates are lost and must be resent
+        for (const c of clients) edit(c); // edits while the relay is down
+        await new Promise((res) => setTimeout(res, rand() * 300));
+        r = await startRelay({ addr: r.addr, db: r.db, args });
+      } else if (roll < 0.5) {
+        await away.relay.close(); // the device goes away and comes back with the same storage
+        await away.replica.close();
+        await new Promise((res) => setTimeout(res, rand() * 300));
+        away = await client(r.url, doc, flaky);
+        edit(away);
+      }
+      await new Promise((res) => setTimeout(res, rand() * 150));
+    }
+
+    const all = [...clients, away];
+    await waitFor(async () => {
+      for (const c of all) if (!(await drained(c.replica)())) return false;
+      const t = text(all[0].replica);
+      return t.length === typed && all.every((c) => text(c.replica) === t);
+    }, `all ${all.length} replicas converge on ${typed} chars`, 30_000);
+    const late = await client(r.url, doc); // a new device after all of it
+    await waitFor(() => text(late.replica) === text(all[0].replica), "new device catches up", 15_000);
+    expect(audit(r.db)).toMatch(/1 documents verified/);
+    const halts = [...all, late].flatMap((c) => c.errors).filter((e) => e instanceof RelayError);
+    expect(halts).toEqual([]);
+  }, 120_000);
+});

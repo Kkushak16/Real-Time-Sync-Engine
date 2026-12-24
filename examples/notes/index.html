@@ -7,7 +7,14 @@
     <link rel="icon" href="data:," />
     <style>
       :root { font-family: system-ui, sans-serif; color-scheme: light dark; }
-      body { max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
+      body { max-width: 1000px; margin: 2rem auto; padding: 0 1rem; }
+      .layout { display: grid; grid-template-columns: 14rem 1fr; gap: 1.5rem; }
+      @media (max-width: 640px) { .layout { grid-template-columns: 1fr; } }
+      #notes { list-style: none; padding: 0; margin: 0.5rem 0; }
+      #notes button { width: 100%; text-align: left; padding: 0.4rem 0.6rem; border: 0; border-radius: 6px; background: none; font: inherit; cursor: pointer; }
+      #notes button:hover { background: #8882; }
+      #notes button[aria-current] { background: #8884; font-weight: 600; }
+      #title { margin: 0 0 0.5rem; font-size: 1.25rem; }
       header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; flex-wrap: wrap; }
       #status { font-size: 0.9rem; padding: 0.15rem 0.6rem; border-radius: 999px; background: #8883; }
       #status[data-s="online"] { background: #2a73; }
@@ -27,17 +34,28 @@
   </head>
   <body>
     <header>
-      <h1>Notes <small id="who"></small></h1>
+      <h1>RTSE <small id="who"></small></h1>
       <span id="status" role="status">starting</span>
     </header>
-    <label for="body">Shared note (synced through the relay; works offline)</label>
-    <textarea id="body" spellcheck="false"></textarea>
-    <p id="peers" aria-live="polite"></p>
-    <section id="proposals" aria-labelledby="proposals-h">
-      <h2 id="proposals-h">Proposals</h2>
-      <p id="no-proposals">No proposals. An AI agent's edits land here for review; it cannot change the note directly.</p>
-      <div id="proposal-list"></div>
-    </section>
+    <div class="layout">
+      <nav aria-labelledby="notes-h">
+        <h2 id="notes-h">Notes</h2>
+        <button id="new" type="button">New note</button>
+        <ul id="notes"></ul>
+        <p class="warn">Most recently edited first. The 50 newest stay synced; others load when opened.</p>
+      </nav>
+      <main>
+        <h2 id="title"></h2>
+        <label for="body">Shared note (synced through the relay; works offline)</label>
+        <textarea id="body" spellcheck="false"></textarea>
+        <p id="peers" aria-live="polite"></p>
+        <section id="proposals" aria-labelledby="proposals-h">
+          <h2 id="proposals-h">Proposals</h2>
+          <p id="no-proposals">No proposals. An AI agent's edits land here for review; it cannot change the note directly.</p>
+          <div id="proposal-list"></div>
+        </section>
+      </main>
+    </div>
     <p class="warn">Dev demo only: the page mints its own token from the root key in the URL. Never do this in production.</p>
     <script type="module" src="./main.ts"></script>
   </body>

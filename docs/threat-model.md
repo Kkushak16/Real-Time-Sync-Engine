@@ -60,7 +60,7 @@ The left column is **metadata leakage**. It is the cost of routing, compaction a
 | T21 | A member floods everyone's window | Window order uses member-written `updated` times, so a future timestamp pins a document in every window. | Bandwidth only; documents stay correct. Members are trusted not to be abusive. |
 | T22 | A removed member tracks a workspace | It keeps `K₀`, so it can compute tags of names it guesses and watch their traffic. | No content after rotation. Re-keying the whole workspace into a new id space would close it (not built). |
 
-## Out of scope (v0.6)
+## Out of scope (v0.7)
 
 - Hiding metadata (traffic shape, timing). That needs mixnets or padding.
 - Post-compromise security inside a session (MLS-style ratcheting).
@@ -68,6 +68,8 @@ The left column is **metadata leakage**. It is the cost of routing, compaction a
 - Compromised client devices.
 
 ## Changelog
+
+- **v0.7 (2026-12-25):** phase 7. T15 note: before v0.7, a relay crash could evict an honest, online device (found by the chaos test, fixed in protocol v0.7).
 
 - **v0.6 (2026-12-24):** phase 6. T20–T22 added for partial sync.
 

@@ -23,6 +23,8 @@ export interface WorkspaceOptions {
   /** How many of the most recently updated documents stay synced. Default 50. */
   window?: number;
   onError?: (name: string, err: RelayError) => void;
+  /** Share documents with this device's other tabs (BroadcastChannel). Default false. */
+  tabs?: boolean;
 }
 
 const INDEX = "\u0000index"; // the index's own name; no user name can start with NUL
@@ -41,7 +43,7 @@ export class Workspace {
   static async open(opts: WorkspaceOptions): Promise<Workspace> {
     if (!opts.id || /[/~]/.test(opts.id)) throw new Error('workspace ids are non-empty, without "/" or "~"');
     const id = docTag(opts.keys, opts.id, INDEX);
-    const index = await Replica.open({ docId: id, storage: opts.storage, channel: false });
+    const index = await Replica.open({ docId: id, storage: opts.storage, channel: opts.tabs ? undefined : false });
     const ws = new Workspace(index, opts);
     await opts.relay.attach(index, keyringFor(opts.keys, id), (e) => opts.onError?.(INDEX, e));
     index.doc.loro.subscribe(() => void ws.refresh()); // a new or updated entry can move the window
@@ -123,7 +125,7 @@ export class Workspace {
     if (!p) {
       p = (async () => {
         const id = this.docId(name);
-        const r = await Replica.open({ docId: id, storage: this.opts.storage, channel: false });
+        const r = await Replica.open({ docId: id, storage: this.opts.storage, channel: this.opts.tabs ? undefined : false });
         await this.opts.relay.attach(r, keyringFor(this.opts.keys, id), (e) => this.opts.onError?.(name, e));
         this.docs.set(name, r);
         return r;

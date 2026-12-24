@@ -29,14 +29,17 @@ const pubOf = (seedHex) => {
 };
 const pub = pubOf(keys.root);
 
+// The agent works on the workspace's "Welcome" note; its relay id is a MAC of the name (spec §13).
+const { Keyring, docTag } = await import("../../packages/sdk/dist/index.js");
+const welcome = docTag(new Keyring("notes", [[1, Buffer.from(keys.doc, "hex")]], 1), "notes", "Welcome");
 // An agent token: kind "agent", read + fork only, so the relay refuses its writes to the note itself.
 const agentToken = execFileSync(bin, ["token", "-root-priv", keys.root + pub.toString("hex"), "-sub", pubOf(keys.agent).toString("hex"),
-  "-kind", "agent", "-can", "read,fork", "-docs", "demo-notes", "-ttl", "8h"], { encoding: "utf8" }).trim();
+  "-kind", "agent", "-can", "read,fork", "-docs", "notes/*", "-ttl", "8h"], { encoding: "utf8" }).trim();
 // mcp.json holds the agent's token and the document key: it is git-ignored and stays on this machine.
 const mcpFile = `${here}mcp.json`;
 writeFileSync(mcpFile, JSON.stringify({ mcpServers: { rtse: {
   command: "node", args: [fileURLToPath(new URL("../../packages/mcp/dist/main.js", import.meta.url))],
-  env: { RTSE_RELAY: "ws://127.0.0.1:8787", RTSE_DOC: "demo-notes", RTSE_TOKEN: agentToken, RTSE_DEVICE_SEED: keys.agent, RTSE_DOC_KEY: keys.doc },
+  env: { RTSE_RELAY: "ws://127.0.0.1:8787", RTSE_DOC: welcome, RTSE_TOKEN: agentToken, RTSE_DEVICE_SEED: keys.agent, RTSE_DOC_KEY: keys.doc },
 } } }, null, 2));
 
 const relay = spawn(bin, ["serve", "-addr", "127.0.0.1:8787", "-db", `${here}demo.db`, "-root-pub", pub.toString("hex")], { stdio: ["ignore", "pipe", "inherit"] });
@@ -51,7 +54,7 @@ const base = "http://localhost:5173/";
 // The URL fragment never reaches a server: the document key goes to the browsers, not the relay.
 const hash = (name) => `#relay=ws://127.0.0.1:8787&root=${keys.root}&key=${keys.doc}&name=${name}`;
 console.log(`\nOpen two windows:\n  ${base}${hash("alice")}\n  ${base}${hash("bob")}\n\nStop the relay (Ctrl+C here) to see offline editing; restart to see it sync.\n`);
-console.log(`Let Claude propose edits (it can only write to forks; you accept or reject in the page):\n  claude --mcp-config ${mcpFile}\n`);
+console.log(`Let Claude propose edits to the Welcome note (it can only write to forks; you accept or reject in the page):\n  claude --mcp-config ${mcpFile}\n`);
 
 const stop = () => { relay.kill(); vite.close().then(() => process.exit(0)); };
 process.on("SIGINT", stop);

@@ -58,6 +58,11 @@ func (c *conn) maybeCompact(doc string, h *docHub, head uint64) {
 	if err != nil || len(reports) == 0 {
 		return
 	}
+	for _, r := range reports {
+		if len(r.VV) == 0 {
+			return // a replica that hasn't reported yet may hold edits on any history
+		}
+	}
 	req := &compactReq{id: make([]byte, 16), conn: w, sent: now.UnixNano(), devices: map[string]bool{}}
 	rand.Read(req.id)
 	vvs := make([]protocol.ReportEntry, 0, len(reports))
