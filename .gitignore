@@ -5,3 +5,4 @@ dist/
 .env.*
 plan.md
 graphify-out/
+.superdesign/

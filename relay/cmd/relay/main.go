@@ -68,7 +68,22 @@ func serve() error {
 	every := flag.Int("compact-every", 1000, "ask for a snapshot after this many new entries (negative disables)")
 	age := flag.Duration("compact-age", 0, "also when the oldest uncompacted entry is this old (retention; 0 = off)")
 	offline := flag.Duration("max-offline", 30*24*time.Hour, "replicas silent this long no longer hold compaction back")
+	web := flag.String("web", "", "also serve this directory of static files (the demo page) on the same origin")
+	issue := flag.Bool("demo-issuer", false, "serve POST /demo/token: a token for one workspace to anyone (public demo; needs RTSE_ROOT_PRIV)")
+	tokenTTL := flag.Duration("token-ttl", 12*time.Hour, "lifetime of demo tokens")
 	flag.Parse()
+	var iss *issuer
+	if *issue {
+		// From the environment only, never a flag: flags show up in process listings.
+		priv, err := hexKey(os.Getenv("RTSE_ROOT_PRIV"), ed25519.PrivateKeySize, "RTSE_ROOT_PRIV")
+		if err != nil {
+			return err
+		}
+		iss = newIssuer(ed25519.PrivateKey(priv), *tokenTTL)
+		if *rootHex == "" {
+			*rootHex = hex.EncodeToString(ed25519.PrivateKey(priv).Public().(ed25519.PublicKey))
+		}
+	}
 	root, err := hexKey(*rootHex, ed25519.PublicKeySize, "root-pub")
 	if err != nil {
 		return err
@@ -79,7 +94,7 @@ func serve() error {
 	}
 	defer st.Close()
 
-	srv := &http.Server{Addr: *addr, Handler: server.New(st, server.Config{RootKey: root, CompactEvery: *every, CompactAge: *age, MaxOffline: *offline}), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: *addr, Handler: front(server.New(st, server.Config{RootKey: root, CompactEvery: *every, CompactAge: *age, MaxOffline: *offline}), *web, iss), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	go func() {

@@ -112,4 +112,4 @@ Week estimates assume part-time work. They are guesses, not measurements.
 - [x] Chaos test: relay crashes mid-stream, a device leaves and returns, compaction every 20 entries; all replicas converge and the log audits. It found three compaction bugs, all fixed (protocol v0.7)
 - [x] Relay benchmark (`bench/relay.mjs`) and [benchmark report](benchmark-report.md)
 - [x] Docs: README quick start, spec v0.7
-- [ ] Public demo: needs a host (the relay is one container with a volume) and a decision on who may get keys
+- [x] Public demo: https://rtse-demo.fly.dev (one Fly machine; each visitor gets their own workspace, see deploy/README.md)

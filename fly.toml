@@ -1,0 +1,35 @@
+# Public demo. Deploy steps and costs: deploy/README.md.
+app = "rtse-demo"
+primary_region = "sin"
+kill_signal = "SIGINT" # the relay shuts down cleanly on SIGINT
+kill_timeout = "10s"
+
+[build]
+  dockerfile = "deploy/fly.Dockerfile"
+
+[mounts]
+  source = "rtse_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"  # no visitors, no running machine
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [http_service.concurrency]
+    type = "connections"
+    soft_limit = 200
+    hard_limit = 250           # caps open WebSockets on this one machine
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "30s"
+    method = "GET"
+    path = "/healthz"
+    timeout = "5s"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

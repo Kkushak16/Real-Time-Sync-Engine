@@ -3,25 +3,54 @@ import {
   mintToken, openFork, previewMerge, publicKeyBytes, type Proposal,
 } from "@rtse/sdk";
 
-// Everything comes from the URL hash printed by start.mjs: #relay=...&root=...&key=...&name=alice
+// Two modes, both configured by the URL fragment (browsers never send it to a server):
+// - Public demo (no "root"): the page makes a random workspace and document key on first visit and puts
+//   them in the fragment, so the link is the invitation. The server issues a token for that workspace only.
+// - Dev (`npm run demo`, `docker compose up`): #relay=...&root=...&key=...&name=alice, and the page mints
+//   its own token from the root key. Never do that in production.
 // (A real app would deliver the document key with sealKeyring, not in a link.)
 const params = new URLSearchParams(location.hash.slice(1));
-const relayUrl = params.get("relay") ?? "ws://127.0.0.1:8787";
 const rootSeed = params.get("root");
-const name = params.get("name") ?? "anon";
+const randomHex = (n: number) => hex(crypto.getRandomValues(new Uint8Array(n)));
+if (!rootSeed && (!params.get("ws") || !params.get("key"))) {
+  params.set("ws", randomHex(16));
+  params.set("key", randomHex(32));
+  history.replaceState(null, "", `#${params}`);
+}
+const relayUrl = params.get("relay") ?? `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}`;
 const wsId = params.get("ws") ?? "notes";
+const docKey = params.get("key")!;
+const name = params.get("name") ?? localStorage.getItem("rtse-name") ?? `guest-${randomHex(2)}`;
+localStorage.setItem("rtse-name", name);
 const $ = <E extends HTMLElement>(id: string) => document.getElementById(id) as E;
 $("who").textContent = `as ${name}`;
-const docKey = params.get("key");
-if (!rootSeed || !docKey) throw new Error("open the URL printed by `npm run demo`");
+if (!docKey) throw new Error("open the URL printed by `npm run demo`");
 const fromHexStr = (h: string) => Uint8Array.from(h.match(/../g)!, (x) => parseInt(x, 16));
 
 // Each name is its own "device": its own storage, key and leader lock. Tabs with the same name share them.
 const storage = await IndexedDbStorage.open(`rtse-demo-${name}`);
 const device = await loadDeviceKey(name);
 const pub = await publicKeyBytes(device.publicKey);
-const root = await keyFromSeed(fromHexStr(rootSeed));
-const token = await mintToken(root, { sub: pub, kind: "human", docs: [`${wsId}/*`], can: ["read", "write:main"], exp: Math.floor(Date.now() / 1000) + 3600 });
+const token = rootSeed
+  ? await mintToken(await keyFromSeed(fromHexStr(rootSeed)), { sub: pub, kind: "human", docs: [`${wsId}/*`], can: ["read", "write:main"], exp: Math.floor(Date.now() / 1000) + 3600 })
+  : await fetchToken();
+
+async function fetchToken(): Promise<Uint8Array> {
+  const res = await fetch("/demo/token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sub: hex(pub), ws: wsId }) });
+  if (!res.ok) {
+    $("status").textContent = res.status === 429 ? "busy: try again in a minute" : "could not join";
+    throw new Error(`token request failed: ${res.status} ${await res.text()}`);
+  }
+  const { token } = (await res.json()) as { token: string };
+  return Uint8Array.from(atob(token), (c) => c.charCodeAt(0));
+}
+
+// The link is the invitation: it carries the workspace id and its document key.
+$("share").onclick = async () => {
+  await navigator.clipboard.writeText(location.href.replace(/&name=[^&]*/, ""));
+  $("share").textContent = "Link copied";
+  setTimeout(() => ($("share").textContent = "Copy invite link"), 2000);
+};
 
 const relay = new RelayConnection({
   url: relayUrl, token, deviceKey: device.privateKey, devicePublicKey: pub, lock: `rtse:relay:${name}`,

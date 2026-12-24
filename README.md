@@ -6,6 +6,10 @@ A local-first sync engine where **the server only ever sees ciphertext** and **A
 
 ## Try it
 
+Live demo: **https://rtse-demo.fly.dev**. Each visit creates a private, end-to-end encrypted workspace. Use **Copy invite link** to edit it together with someone else. Demo data may be deleted at any time.
+
+To run it yourself:
+
 ```bash
 docker compose up --build
 ```
