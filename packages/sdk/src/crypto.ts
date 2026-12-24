@@ -224,6 +224,22 @@ export function openProposal(ring: Keyring, from: Uint8Array, fork: string, seal
   return info;
 }
 
+// ---- Document tags (spec §13) ---------------------------------------------------------
+
+const TAG_DOMAIN = te.encode("rtse/doctag/v1");
+
+/**
+ * The relay-visible id of document `name` in a workspace: "<workspace>/<128-bit MAC of the name>",
+ * so the relay never learns names, and every member derives the same id without a lookup. Keyed by the
+ * workspace's oldest key epoch, so ids survive rotation (a removed member can still compute tags
+ * of names it guesses, never content).
+ */
+export function docTag(ring: Keyring, workspace: string, name: string): string {
+  const oldest = Math.min(...ring.entries().map(([e]) => e));
+  const tagKey = blake2b(TAG_DOMAIN, { key: ring.key(oldest), dkLen: 32 });
+  return `${workspace}/${toHex(blake2b(encode({ w: workspace, n: name }), { key: tagKey, dkLen: 16 }))}`;
+}
+
 /** The same keys for another document id (a fork is encrypted with its document's keys). */
 export function keyringFor(ring: Keyring, doc: string): Keyring {
   return new Keyring(doc, ring.entries(), ring.current);

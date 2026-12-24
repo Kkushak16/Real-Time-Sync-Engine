@@ -290,4 +290,11 @@ func TestForkIDsAndCapabilities(t *testing.T) {
 	case !human.CanWrite("d"), !human.CanWrite("d~a"), human.CanWrite("e~a"):
 		t.Error("human: a doc grant covers its forks and nothing else")
 	}
+	ws := Claims{Kind: "human", Docs: []string{"w/*"}, Can: []string{"read", "write:main"}}
+	switch {
+	case !ws.CanWrite("w/ab12"), !ws.CanWrite("w/ab12~bot"), !ws.Allows("read", "w/ab12"):
+		t.Error("workspace grant: covers its documents and their forks")
+	case ws.Allows("read", "w"), ws.Allows("read", "wx/ab12"), ws.Allows("read", "x/ab12"), ws.Allows("read", "x~w/ab"):
+		t.Error("workspace grant: covers nothing outside the workspace")
+	}
 }

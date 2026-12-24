@@ -1,6 +1,6 @@
-# Sync Protocol v0.5
+# Sync Protocol v0.6
 
-Status: **frozen 2026-12-23 (v0.5).** Changes need a new version and a changelog entry. Implemented by `relay/` (Go) and `packages/sdk` (TypeScript). The two implementations are checked against shared test vectors in [`vectors.json`](vectors.json).
+Status: **frozen 2026-12-24 (v0.6).** Changes need a new version and a changelog entry. Implemented by `relay/` (Go) and `packages/sdk` (TypeScript). The two implementations are checked against shared test vectors in [`vectors.json`](vectors.json).
 
 ## 1. Transport
 
@@ -13,7 +13,7 @@ Status: **frozen 2026-12-23 (v0.5).** Changes need a new version and a changelog
 
 | Name | Format |
 |---|---|
-| `doc` | UTF-8 string, 1–128 bytes. **The relay sees it.** Apps should use random ids, not titles (threat model). A main document id contains no `~`; `<doc>~<name>` is fork `name` of `doc` (§12). |
+| `doc` | UTF-8 string, 1–128 bytes. **The relay sees it.** Apps should use random ids, not titles (threat model). A main document id contains no `~`; `<doc>~<name>` is fork `name` of `doc` (§12). `<w>/<tag>` is a workspace document (§13). |
 | `device` | Ed25519 public key, 32 bytes. Equals the token's `sub`. |
 | `seq` | u64 ≥ 1, unique per (`doc`, `device`). It is assigned in commit order, but may **arrive** out of order. |
 | `pos` | u64 ≥ 1, the relay's log position per document. Strictly increasing and never reused. |
@@ -205,7 +205,22 @@ AI agents are collaborators that never change a document directly (ADR-0005).
 - **The verdict is advisory.** The relay asserts `state` and `by`. The document's content is decided only by the signed log: an accepted proposal that nobody merged changes nothing.
 - **Pinning.** Until the verdict, the proposer includes the fork's `base` in its `REPORT` (the minimum of its safe version and its pins). Compaction then keeps the history the fork's operations depend on (§11).
 
+## 13. Partial sync
+
+A workspace is many documents that share one key ring, plus an encrypted index of them (ADR-0009).
+
+- **Ids.** Document `n` of workspace `w` has the id `w/<tag>`, where `tag = hex(BLAKE2b-128(key = tagKey, CBOR{w, n}))` and `tagKey = BLAKE2b-256(key = K₀, "rtse/doctag/v1")`. `K₀` is the ring's oldest epoch key. `w` contains no `/` or `~`.
+- **Index.** The document named `"\0index"` holds a map `docs: name → {title, updated}`. It is encrypted and signed like any document.
+- **Window.** A client subscribes to the index, the `N` most recently updated entries and the documents it opened. It unsubscribes from documents that leave that set. Other documents are fetched on demand with a normal `SUBSCRIBE`. No frame is added.
+- **Grants.** A token `docs` entry `w/*` covers every document whose main id starts with `w/`, and their forks.
+
 ## Changelog
+
+- **v0.6 (2026-12-24):** partial sync (ADR-0009).
+  1. Workspace document ids `w/<tag>` derived with a keyed MAC (`"rtse/doctag/v1"`).
+  2. Token grant `w/*` for a whole workspace.
+  3. §13: encrypted index and recency windows; no new frames.
+
 
 - **v0.5 (2026-12-23):** agents on forks (ADR-0005).
   1. Fork ids `<doc>~<name>`; main ids may not contain `~`. A grant for a document covers its forks.
@@ -252,4 +267,5 @@ AI agents are collaborators that never change a document directly (ADR-0005).
 - Should a merge envelope name the proposal it accepts, so the audit log links them?
 - Partial merges (cherry-picking parts of a fork)?
 - Should the relay store sealed keyrings (a key directory), so invites need no side channel?
-- Partial sync (phase 6): what is the `SUBSCRIBE` shape for collections and windows?
+- Per-document keys inside a workspace, for sharing one document without the rest?
+- Pad or batch window subscriptions so the relay learns less about what a device reads?

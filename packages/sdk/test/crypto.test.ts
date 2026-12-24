@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   boxKeyFromSeed, decryptUpdate, encryptUpdate, generateBoxKey, Keyring, MissingKeyError, openKeyring, openPresence,
-  sealEnvelope, sealKeyring, sealPresence, verifyEnvelope,
-} from "../src/crypto.js";
+  sealEnvelope, sealKeyring, sealPresence, verifyEnvelope, docTag } from "../src/crypto.js";
 import { generateDeviceKey, publicKeyBytes } from "../src/auth.js";
 import { decode, GENESIS, type Envelope } from "../src/protocol.js";
 
@@ -112,5 +111,19 @@ describe("sharing keyrings", () => {
     const ring = Keyring.create("d");
     const sealed = await sealKeyring(ring, (await generateBoxKey()).publicKey);
     expect(Buffer.from(sealed).includes(Buffer.from(ring.key(1)))).toBe(false);
+  });
+});
+
+describe("docTag (spec §13)", () => {
+  it("is stable per workspace and name, survives rotation, and hides the name", () => {
+    const ring = Keyring.create("ws");
+    const id = docTag(ring, "team", "Q3 plan");
+    expect(id).toMatch(/^team\/[0-9a-f]{32}$/);
+    expect(docTag(new Keyring("other", ring.entries(), ring.current), "team", "Q3 plan")).toBe(id);
+    expect(docTag(ring, "team", "Q3 plan.")).not.toBe(id);
+    expect(docTag(ring, "team2", "Q3 plan").slice(6)).not.toBe(id.slice(5));
+    expect(docTag(Keyring.create("ws"), "team", "Q3 plan")).not.toBe(id); // another key ring
+    ring.rotate();
+    expect(docTag(ring, "team", "Q3 plan")).toBe(id);
   });
 });

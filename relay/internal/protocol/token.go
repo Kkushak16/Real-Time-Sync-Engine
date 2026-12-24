@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -75,6 +76,9 @@ func (c *Claims) Allows(capability, doc string) bool {
 		return false
 	}
 	main := MainDoc(doc) // a fork is covered by its document's grant
+	if ws, _, ok := strings.Cut(main, "/"); ok && slices.Contains(c.Docs, ws+"/*") {
+		return true // a workspace grant covers every "<ws>/<tag>" document (spec §13)
+	}
 	return slices.Contains(c.Docs, "*") || slices.Contains(c.Docs, main)
 }
 

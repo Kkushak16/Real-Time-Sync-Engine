@@ -70,6 +70,7 @@ interface DocState {
   root?: Uint8Array; // the current snapshot's root: queued edits must not depend on anything older
   lastReport?: string; // hex of the last safe version sent
   pins: Set<Uint8Array>; // versions this device still needs kept (an open fork's base), spec §12
+  onHalt?: (e: RelayError) => void;
   inflight: Map<number, Uint8Array>; // seq -> envelope bytes as sent
   firstSync: boolean;
   ready: boolean;
@@ -119,11 +120,11 @@ export class RelayConnection {
   }
 
   /** Sync `replica` through the relay, encrypted with `keys` (end-to-end: the relay never sees them). */
-  async attach(replica: Replica, keys: Keyring): Promise<void> {
+  async attach(replica: Replica, keys: Keyring, onHalt?: (e: RelayError) => void): Promise<void> {
     if (keys.doc !== replica.docId) throw new Error(`keyring is for doc ${keys.doc}, not ${replica.docId}`);
     const cursor = (await replica.getCursor()) ?? { pos: 0, hash: GENESIS };
     const st: DocState = {
-      replica, keys, cursor, recent: new Map(), inflight: new Map(), pins: new Set(), firstSync: true, ready: false, halted: false,
+      replica, keys, cursor, recent: new Map(), inflight: new Map(), pins: new Set(), onHalt, firstSync: true, ready: false, halted: false,
       flushing: false, again: false, pausedUntil: 0, unsub: () => {},
     };
     st.unsub = replica.onLocalPersisted(() => void this.flush(st));
@@ -527,6 +528,7 @@ export class RelayConnection {
     st.halted = true;
     st.ready = false;
     this.report(err);
+    st.onHalt?.(err);
   }
 
   private send(type: number, body: unknown): void {

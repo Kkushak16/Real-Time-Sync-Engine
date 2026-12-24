@@ -99,8 +99,8 @@ Week estimates assume part-time work. They are guesses, not measurements.
 
 ## Phase 6 checklist
 
-- [ ] Document collections: a workspace index of documents a member can see
-- [ ] Subscriptions by collection, with HMAC-tagged ids so the relay doesn't learn titles or structure
-- [ ] Recency windows: sync only the N most recent documents; fetch others on demand
-- [ ] `SUBSCRIBE` shape for collections and windows (spec open question)
-- [ ] Exit test: a 10k-document workspace syncs only a 50-document window; convergence holds
+- [x] Document collections: a workspace index of documents a member can see (`Workspace`, encrypted index doc)
+- [x] Subscriptions by collection, with HMAC-tagged ids so the relay doesn't learn titles or structure (`docTag`, `w/*` grants)
+- [x] Recency windows: sync only the N most recent documents; fetch others on demand
+- [x] `SUBSCRIBE` shape for collections and windows: unchanged; a window is ordinary subscriptions (ADR-0009)
+- [x] Exit test: a 10k-document workspace syncs only a 50-document window; convergence holds (`relay.test.ts`, "partial sync")

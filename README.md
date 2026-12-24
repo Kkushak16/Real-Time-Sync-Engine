@@ -2,7 +2,7 @@
 
 A local-first sync engine where **the server only ever sees ciphertext** and **AI agents are scoped, auditable collaborators**.
 
-> Status: **Phase 5 complete**: AI agents as reviewed collaborators. An agent (any MCP client, such as Claude) gets a token that can only write to forks; it edits a fork, proposes it, and a human previews the live diff and accepts or rejects it. A real Claude did exactly that through the MCP server in the demo. **Phase 6** (partial sync) is next. See [docs/roadmap.md](docs/roadmap.md).
+> Status: **Phase 6 complete**: partial sync. A workspace of 10,000 documents syncs only its encrypted index and the 50 most recently updated documents; any other document is fetched when opened. The relay sees MAC-tagged ids, never names or titles. Phases 1–5 built the blind relay, end-to-end encryption, fleet-aware compaction and AI agents on forks. **Phase 7** (demo and launch) is next. See [docs/roadmap.md](docs/roadmap.md).
 
 ## Why another sync engine?
 

@@ -56,8 +56,11 @@ The left column is **metadata leakage**. It is the cost of routing, compaction a
 | T17 | An AI agent changes a document without review | The relay refuses `write:main` to `kind: "agent"` tokens, even with `admin` (tested). Agents write only to forks; a human merges with their own signed update. | The agent's host holds the document key, so it can **read** everything and could leak it. That is the explicit trust decision of giving an agent access (ADR-0005). |
 | T18 | Relay lies about a proposal's verdict | `state` and `by` are relay-asserted and only advisory. What the document contains is decided by signed log entries: a fake "accepted" merges nothing, and a merge is always signed by the human who made it. | A relay can hide a proposal from reviewers, or show a wrong verdict to the agent. Availability and UX only. |
 | T19 | Forged or altered proposal text | Title, summary and base are encrypted with the document key; sender and fork are in the AD, so the relay cannot move a proposal to another fork or sender. The fork's edits are signed entries in its own log. | A member who holds the key can write a misleading title. The reviewer sees the actual diff, so the diff, not the title, is what to trust. |
+| T20 | Relay learns document names or workspace structure | Workspace ids are keyed MACs of the names (§13); titles and the index are encrypted like content. | The relay sees the workspace prefix, the number of documents, and which ones each device subscribes to and when. |
+| T21 | A member floods everyone's window | Window order uses member-written `updated` times, so a future timestamp pins a document in every window. | Bandwidth only; documents stay correct. Members are trusted not to be abusive. |
+| T22 | A removed member tracks a workspace | It keeps `K₀`, so it can compute tags of names it guesses and watch their traffic. | No content after rotation. Re-keying the whole workspace into a new id space would close it (not built). |
 
-## Out of scope (v0.5)
+## Out of scope (v0.6)
 
 - Hiding metadata (traffic shape, timing). That needs mixnets or padding.
 - Post-compromise security inside a session (MLS-style ratcheting).
@@ -65,6 +68,8 @@ The left column is **metadata leakage**. It is the cost of routing, compaction a
 - Compromised client devices.
 
 ## Changelog
+
+- **v0.6 (2026-12-24):** phase 6. T20–T22 added for partial sync.
 
 - **v0.5 (2026-12-23):** phase 5. T17–T19 added for AI agents.
 

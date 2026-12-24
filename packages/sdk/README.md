@@ -98,6 +98,19 @@ const recovery = await boxKeyFromSeed(secret32);                // a 32-byte sec
 const backup = await sealKeyring(keys, recovery.publicKey);     // store anywhere, even on the relay
 ```
 
+### Partial sync
+
+```ts
+// Token grant: docs: ["team/*"]. One key ring encrypts the whole workspace.
+const ws = await Workspace.open({ id: "team", keys, storage, relay, window: 50 });
+ws.list();                          // every document, newest first: { name, title, updated }
+const plan = await ws.open("Q3 plan"); // fetched on demand if outside the window
+plan.doc.loro.getText("t").insert(0, "Goals");
+plan.commit();
+ws.touch("Q3 plan", "Q3 plan");     // bump it in the index; other devices' windows follow
+ws.close("Q3 plan");                // stays synced only while in the window
+```
+
 ## Parts
 
 | Export | What |
@@ -109,6 +122,7 @@ const backup = await sealKeyring(keys, recovery.publicKey);     // store anywher
 | `SqliteStorage` | Node (`@rtse/sdk/sqlite`, built-in `node:sqlite`) |
 | `RelayConnection` | Relay client: handshake, catch-up, live updates, outbox flush, presence, proposals, compaction |
 | `openFork`, `previewMerge`, `forkId` | Agent forks and merge review |
+| `Workspace`, `docTag` | Partial sync: an encrypted index plus a window of recent documents (spec §13) |
 | `generateDeviceKey`, `mintToken`, `keyFromSeed` | Ed25519 keys and tokens on WebCrypto |
 
 Design notes: [ADR-0006](../../docs/adr/0006-local-storage-and-tabs.md).

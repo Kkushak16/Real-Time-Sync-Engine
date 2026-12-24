@@ -16,6 +16,7 @@ import { generateDeviceKey, keyFromSeed, mintToken, publicKeyBytes } from "../sr
 import { toHex } from "../src/protocol.js";
 import { generateBoxKey, Keyring, keyringFor, openKeyring, sealKeyring } from "../src/crypto.js";
 import { CrdtDoc } from "../src/doc.js";
+import { Workspace } from "../src/workspace.js";
 
 const relayDir = resolve(fileURLToPath(new URL("../../../relay", import.meta.url)));
 const goBin = process.env.GO ?? (existsSync("D:/go/bin/go.exe") ? "D:/go/bin/go.exe" : "go");
@@ -488,3 +489,80 @@ describe.skipIf(!hasGo)("agents on forks (spec §12, ADR-0005)", () => {
   });
 });
 
+
+describe.skipIf(!hasGo)("partial sync (spec §13)", () => {
+  async function member(url: string, id: string, ring: Keyring, window: number, docs = [`${id}/*`]) {
+    const key = await generateDeviceKey();
+    const pub = await publicKeyBytes(key.publicKey);
+    const token = await mintToken(root, { sub: pub, kind: "human", docs, can: ["read", "write:main"], exp: Math.floor(Date.now() / 1000) + 3600 });
+    const storage = new MemoryStorage();
+    const errors: unknown[] = [];
+    const relay = new RelayConnection({
+      url, token, deviceKey: key.privateKey, devicePublicKey: pub, lock: false, backoff: { minMs: 50, maxMs: 200 },
+      onError: (e) => errors.push(e),
+    }).start();
+    const ws = await Workspace.open({ id, keys: new Keyring(ring.doc, ring.entries(), ring.current), storage, relay, window });
+    cleanups.push(() => relay.close());
+    return { ws, relay, storage, errors };
+  }
+  const empty = async (storage: MemoryStorage, id: string) => {
+    const s = await storage.load(id);
+    return !s.snapshot && s.updates.length === 0;
+  };
+
+  it("a 10k-doc workspace syncs only a 50-doc window, fetches the rest on demand, and converges", async () => {
+    const r = await startRelay();
+    const ring = Keyring.create("ws-keys");
+    const w = await member(r.url, "team", ring, 60);
+    const names = Array.from({ length: 60 }, (_, i) => `doc-${i}`);
+    for (const [i, name] of names.entries()) {
+      type(await w.ws.open(name), name);
+      w.ws.touch(name, `Title ${i}`, 100_000 + i);
+    }
+    for (let b = 0; b < 4; b++) {
+      w.ws.touchAll(Array.from({ length: 2485 }, (_, i) => ({ name: `old-${b}-${i}`, updated: b * 2485 + i })));
+    }
+    expect(w.ws.list()).toHaveLength(10_000);
+    for (const name of names) await waitFor(drained((await w.ws.open(name))), `writer drained ${name}`);
+    await waitFor(drained(w.ws.index), "writer index drained");
+
+    const rd = await member(r.url, "team", ring, 50);
+    const window = names.slice(10);
+    await waitFor(() => rd.ws.list().length === 10_000, "reader index");
+    await rd.ws.refresh();
+    expect(rd.ws.synced().sort()).toEqual([...window].sort());
+    for (const name of window) {
+      const doc = await rd.ws.open(name);
+      await waitFor(() => text(doc) === name, `reader has ${name}`);
+      rd.ws.close(name);
+    }
+    // Outside the window: nothing stored until opened, then fetched on demand.
+    expect(await empty(rd.storage, rd.ws.docId("doc-0"))).toBe(true);
+    expect(await empty(rd.storage, rd.ws.docId("old-0-0"))).toBe(true);
+    const doc0 = await rd.ws.open("doc-0");
+    await waitFor(() => text(doc0) === "doc-0", "doc-0 on demand");
+
+    // Edits converge both ways; a bumped document moves into the window and the oldest leaves.
+    type(await rd.ws.open("doc-55"), "+reader");
+    await waitFor(async () => text(await w.ws.open("doc-55")) === "doc-55+reader", "writer sees reader's edit");
+    rd.ws.close("doc-55");
+    w.ws.touch("doc-1", undefined, 200_000);
+    await waitFor(() => rd.ws.synced().includes("doc-1") && !rd.ws.synced().includes("doc-10"), "window moved");
+    expect(rd.ws.synced()).toContain("doc-0"); // opened, so kept outside the window
+    expect(rd.ws.synced()).toHaveLength(51);
+    expect(w.ws.list().find((e) => e.name === "doc-1")?.title).toBe("Title 1");
+    expect([...w.errors, ...rd.errors]).toEqual([]);
+
+    // The relay sees "team/<tag>" ids only: no names or titles in its database.
+    const db = readFileSync(r.db);
+    for (const leak of ["doc-1", "Title 1", "old-0-0"]) expect(db.includes(leak)).toBe(false);
+  }, 120_000);
+
+  it("a workspace grant covers only its own workspace", async () => {
+    const r = await startRelay();
+    const ring = Keyring.create("ws-keys");
+    const outsider = await member(r.url, "team", ring, 5, ["other/*"]);
+    await waitFor(() => outsider.errors.length > 0, "outsider refused");
+    expect(String(outsider.errors[0])).toMatch(/4403: token lacks read/);
+  });
+});
