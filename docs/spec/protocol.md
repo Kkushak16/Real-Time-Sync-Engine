@@ -1,4 +1,4 @@
-# Sync Protocol v0.7
+# Sync Protocol v0.8
 
 Status: **frozen 2026-12-25 (v0.7).** Changes need a new version and a changelog entry. Implemented by `relay/` (Go) and `packages/sdk` (TypeScript). The two implementations are checked against shared test vectors in [`vectors.json`](vectors.json).
 
@@ -41,10 +41,12 @@ claims = {
 Delegation chains (`prf`) are **deferred**. v0.2 accepts only tokens signed directly by the root key.
 
 Handshake (relay timeout 10 s):
-1. The client sends `HELLO {token}`.
-2. The relay verifies the signature, issuer, expiry and shape, then sends `CHALLENGE {nonce: 32 random bytes}`.
-3. The client sends `HELLO_ACK {sig}`, where `sig = Ed25519(device key, "rtse/auth/v1" ‖ nonce)`. The prefix keeps this signature from being reusable for anything else.
+1. As soon as the connection opens, the relay sends `CHALLENGE {nonce: 32 random bytes}`, and the client sends `HELLO {token}`. Neither waits for the other.
+2. The relay verifies the token's signature, issuer, expiry and shape.
+3. The client answers the challenge with `HELLO_ACK {sig}`, where `sig = Ed25519(device key, "rtse/auth/v1" ‖ nonce)`. The prefix keeps this signature from being reusable for anything else.
 4. The relay checks `sig` against `sub` and replies `WELCOME {device}`.
+
+A client may send `SUBSCRIBE` frames right after `HELLO_ACK`, without waiting for `WELCOME`. The relay reads frames in order, so it handles them only after the handshake succeeds. It sends `WELCOME` before any reply to them. If the handshake fails, the connection closes and the frames are dropped. Other frames (`UPDATE`, `PRESENCE`, …) still wait for `WELCOME`.
 
 Any failure closes the connection with `4401`. Clients must not retry automatically after `4401`.
 
@@ -215,6 +217,10 @@ A workspace is many documents that share one key ring, plus an encrypted index o
 - **Grants.** A token `docs` entry `w/*` covers every document whose main id starts with `w/`, and their forks.
 
 ## Changelog
+
+- **v0.8 (2026-12-28):** two fewer round trips when connecting (§3).
+  1. The relay sends `CHALLENGE` on connect instead of after `HELLO`. A v0.7 client still works: it sends `HELLO` on open and answers the challenge.
+  2. Clients may send `SUBSCRIBE` right after `HELLO_ACK`.
 
 - **v0.7 (2026-12-25):** fixes a compaction race found by the chaos test.
   1. On `SUBSCRIBE`, the relay stores an empty report for a device that has none. No compaction runs while one is empty (§11).

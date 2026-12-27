@@ -225,6 +225,12 @@ func (c *conn) handshake(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, c.srv.cfg.HandshakeTimeout)
 	defer cancel()
 
+	// The challenge goes out before HELLO arrives (spec §3), so the client can answer it at once:
+	// one round trip less. The nonce is only random bytes; the token is still checked before the signature.
+	nonce := make([]byte, 32)
+	rand.Read(nonce)
+	c.enqueue(protocol.TypeChallenge, protocol.Challenge{Nonce: nonce})
+
 	var hello protocol.Hello
 	if err := c.readFrame(ctx, protocol.TypeHello, &hello); err != nil {
 		c.close(protocol.CodeMalformed, "expected HELLO")
@@ -235,9 +241,6 @@ func (c *conn) handshake(ctx context.Context) error {
 		c.close(protocol.CodeBadToken, err.Error())
 		return err
 	}
-	nonce := make([]byte, 32)
-	rand.Read(nonce)
-	c.enqueue(protocol.TypeChallenge, protocol.Challenge{Nonce: nonce})
 
 	var ack protocol.HelloAck
 	if err := c.readFrame(ctx, protocol.TypeHelloAck, &ack); err != nil {

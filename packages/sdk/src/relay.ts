@@ -94,6 +94,7 @@ export class RelayConnection {
   private ws: WebSocket | null = null;
   private gen = 0; // socket generation; frames from an old socket are dropped
   private online = false;
+  private authSent = false; // HELLO_ACK sent on this connection: SUBSCRIBEs may follow before WELCOME
   private stopped = false;
   private attempt = 0;
   private retry?: ReturnType<typeof setTimeout>;
@@ -129,7 +130,7 @@ export class RelayConnection {
     };
     st.unsub = replica.onLocalPersisted(() => void this.flush(st));
     this.docs.set(replica.docId, st);
-    if (this.online) this.subscribe(st);
+    if (this.authSent) this.subscribe(st);
   }
 
   detach(docId: string): void {
@@ -137,7 +138,7 @@ export class RelayConnection {
     if (!st) return;
     st.unsub();
     this.docs.delete(docId);
-    if (this.online) this.send(T.Unsubscribe, { doc: docId });
+    if (this.authSent) this.send(T.Unsubscribe, { doc: docId });
   }
 
   /** Ephemeral data (cursor, selection) for other devices on this doc. Encrypted; never stored. */
@@ -208,6 +209,7 @@ export class RelayConnection {
   private onClose(code: number): void {
     this.ws = null;
     this.online = false;
+    this.authSent = false;
     this.gen++;
     clearInterval(this.ticker);
     for (const st of this.docs.values()) {
@@ -233,6 +235,10 @@ export class RelayConnection {
       case T.Challenge: {
         const { nonce } = decode<{ nonce: Uint8Array }>(body);
         this.send(T.HelloAck, { sig: await signChallenge(this.opts.deviceKey, nonce) });
+        // Pipeline the subscriptions (spec §3): the relay reads them only after it accepts the signature,
+        // and its WELCOME is queued ahead of every SYNC, so this saves a round trip without changing order.
+        this.authSent = true;
+        this.docs.forEach((st) => this.subscribe(st));
         break;
       }
       case T.Welcome:
@@ -244,7 +250,6 @@ export class RelayConnection {
           void this.flush(st);
           void this.reportVersion(st);
         }), 1000);
-        this.docs.forEach((st) => this.subscribe(st));
         break;
       case T.Sync:
         return this.onSync(decode<SyncMsg>(body));

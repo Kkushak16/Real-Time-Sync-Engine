@@ -53,6 +53,19 @@ These are not speed numbers, but they matter more:
   - Before protocol v0.7, about 1 run in 15–40 ended with an honest device wrongly evicted. After the three fixes, it passed 150 runs in a row.
 - **Phase 6 exit test:** a 10,000-document workspace syncs only its 50-document window, converges, and leaves no names or titles in the relay's database.
 
+## 5. Public demo connect time (protocol v0.8)
+
+The live demo (https://rtse-demo.fly.dev, Fly region `sin`), measured from India in a fresh browser context each run. The clock starts when the token request finishes; that removes the noise of the 815 KB WASM download.
+
+| Measure | v0.7 | v0.8 |
+|---|---:|---:|
+| Invitee sees the shared note's text (3 runs) | 594 / 514 / 714 ms | **404 / 401 / 449 ms** |
+| Status turns online | 422 / 420 / 444 ms | 350–370 ms |
+
+- **What changed:** the relay sends its challenge on connect, and the client subscribes right after `HELLO_ACK`. That is two fewer round trips of ~80 ms each, so the median falls by about 190 ms.
+- **Tried, and gave no gain:** preloading the WASM in parallel with the JS. The link is bandwidth-bound, so the JS just finishes later (1530 / 1457 ms against a 1465 ms median to online). Reverted.
+- **Cold first visit, whole page:** about 1.45 s to online, of which ~450 ms is the WASM download.
+
 ## What is not measured
 
 - Memory use. Heap figures in Node are too noisy without isolation.

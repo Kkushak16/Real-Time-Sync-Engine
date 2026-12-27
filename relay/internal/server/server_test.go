@@ -199,6 +199,46 @@ func TestHandshakeRejectsWrongChallengeSignature(t *testing.T) {
 	c.expectClose(protocol.CodeBadToken)
 }
 
+// Spec §3 (v0.8): CHALLENGE comes before HELLO, and SUBSCRIBE may follow HELLO_ACK without waiting.
+func TestPipelinedHandshake(t *testing.T) {
+	e := newEnv(t, Config{})
+	c := e.dial()
+	var ch protocol.Challenge
+	c.expect(protocol.TypeChallenge, &ch) // before the client has sent anything
+	c.send(protocol.TypeHello, protocol.Hello{Token: e.token(c.dev, "read")})
+	c.send(protocol.TypeHelloAck, protocol.HelloAck{Sig: ed25519.Sign(c.dev, append([]byte(AuthDomain), ch.Nonce...))})
+	c.send(protocol.TypeSubscribe, protocol.Subscribe{Doc: "d"})
+	c.expect(protocol.TypeWelcome, &protocol.Welcome{})
+	var s protocol.Sync
+	c.expect(protocol.TypeSync, &s)
+	if s.Doc != "d" || !s.Done {
+		t.Fatalf("sync = %+v", s)
+	}
+}
+
+func TestPipelinedSubscribeIgnoredOnBadSignature(t *testing.T) {
+	e := newEnv(t, Config{})
+	c := e.dial()
+	var ch protocol.Challenge
+	c.expect(protocol.TypeChallenge, &ch)
+	_, thief, _ := ed25519.GenerateKey(nil)
+	c.send(protocol.TypeHello, protocol.Hello{Token: e.token(c.dev, "read")})
+	c.send(protocol.TypeHelloAck, protocol.HelloAck{Sig: ed25519.Sign(thief, append([]byte(AuthDomain), ch.Nonce...))})
+	c.send(protocol.TypeSubscribe, protocol.Subscribe{Doc: "d"})
+	for {
+		typ, _, err := c.read()
+		if err != nil {
+			if got := websocket.CloseStatus(err); got != protocol.CodeBadToken {
+				t.Fatalf("want close %d, got %d (%v)", protocol.CodeBadToken, got, err)
+			}
+			return
+		}
+		if typ == protocol.TypeWelcome || typ == protocol.TypeSync {
+			t.Fatalf("got frame %#x after a bad signature", typ)
+		}
+	}
+}
+
 func TestSubscribeNeedsRead(t *testing.T) {
 	c := newEnv(t, Config{}).connect("write:main")
 	c.send(protocol.TypeSubscribe, protocol.Subscribe{Doc: "d"})
@@ -383,6 +423,9 @@ func TestLargeCatchUpIsSplit(t *testing.T) {
 
 func TestHandshakeTimeout(t *testing.T) {
 	c := newEnv(t, Config{HandshakeTimeout: 100 * time.Millisecond}).dial()
+	if typ, _, err := c.read(); err != nil || typ != protocol.TypeChallenge {
+		t.Fatalf("first frame: type %#x, err %v; want CHALLENGE", typ, err)
+	}
 	_, _, err := c.read()
 	var ce websocket.CloseError
 	if err == nil || (errors.As(err, &ce) && ce.Code == websocket.StatusNormalClosure) {

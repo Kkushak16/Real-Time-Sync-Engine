@@ -2,7 +2,7 @@
 
 A local-first sync engine where **the server only ever sees ciphertext** and **AI agents are scoped, auditable collaborators**.
 
-> Status: **all seven phases built** (protocol v0.7). The roadmap is in [docs/roadmap.md](docs/roadmap.md); measured numbers are in [docs/benchmark-report.md](docs/benchmark-report.md).
+> Status: **all seven phases built** (protocol v0.8). The roadmap is in [docs/roadmap.md](docs/roadmap.md); measured numbers are in [docs/benchmark-report.md](docs/benchmark-report.md).
 
 ## Try it
 
@@ -58,7 +58,7 @@ The reasons for each choice are in [docs/adr/](docs/adr/).
 ```
 docs/
   roadmap.md            phases and exit criteria
-  spec/protocol.md      wire protocol v0.7
+  spec/protocol.md      wire protocol v0.8
   threat-model.md       what the relay can and cannot learn
   adr/                  architecture decision records
   research/             benchmarks, claim verification, prior art

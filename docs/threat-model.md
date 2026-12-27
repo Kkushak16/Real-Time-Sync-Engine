@@ -69,6 +69,7 @@ The left column is **metadata leakage**. It is the cost of routing, compaction a
 
 ## Changelog
 
+- **v0.8 (2026-12-28):** the relay sends its challenge before `HELLO`. No change to what an attacker can do: the nonce is random, the token is still checked before the signature, and frames sent after `HELLO_ACK` are read only once the signature passes.
 - **v0.7 (2026-12-25):** phase 7. T15 note: before v0.7, a relay crash could evict an honest, online device (found by the chaos test, fixed in protocol v0.7).
 
 - **v0.6 (2026-12-24):** phase 6. T20–T22 added for partial sync.
