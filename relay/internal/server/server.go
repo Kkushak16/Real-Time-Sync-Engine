@@ -331,6 +331,10 @@ func (c *conn) subscribe(m protocol.Subscribe) {
 		c.fail(protocol.CodeMalformed, "storage error", m.Doc, 0)
 		return
 	}
+	// An outstanding request did not account for this replica, whose queued edits may need any history.
+	if h.req != nil && !h.req.devices[string(c.claims.Sub)] {
+		h.req.stale = true
+	}
 	// Resume after the client's cursor only if the relay's log agrees with it; otherwise
 	// send everything, and the client decides (it detects rollback from head_pos, spec §6.1).
 	after := uint64(0)

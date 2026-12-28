@@ -185,3 +185,18 @@ func TestSilentReplicaBlocksCompaction(t *testing.T) {
 		}
 	}
 }
+
+// A replica that subscribes while a COMPACT_REQ is outstanding was not in its reports, so the
+// snapshot could cut history its queued edits need: the PUT must be voided (found by the chaos test).
+func TestSubscribeVoidsOutstandingRequest(t *testing.T) {
+	e := newEnv(t, Config{CompactEvery: 3})
+	a, acks, req := writeAndReq(t, e, 3)
+	b := e.connect("read")
+	b.subscribe("d", 0, nil) // b now holds an empty report; it may have edits on any history
+	a.send(protocol.TypeCompactPut, protocol.CompactPut{Doc: "d", ID: req.ID, Snap: a.snapRecord("d", 2, acks[1].Hash)})
+	a.update("d", "after") // its ACK proves the PUT was handled
+	a.expect(protocol.TypeAck, &protocol.Ack{})
+	if _, ok, _ := e.st.Snapshot("d"); ok {
+		t.Fatal("a PUT built without the new replica's report was stored")
+	}
+}
