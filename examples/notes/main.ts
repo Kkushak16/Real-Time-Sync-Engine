@@ -86,7 +86,7 @@ function renderList() {
     return li;
   }));
 }
-ws.index.doc.loro.subscribe(renderList);
+ws.index.doc.crdt.subscribe(renderList);
 $("new").onclick = () => {
   const title = prompt("Title of the new note")?.trim();
   if (!title) return;
@@ -97,7 +97,7 @@ $("new").onclick = () => {
 
 // Textarea <-> Loro text. LoroText.update diffs the new value against the current text.
 const ta = $<HTMLTextAreaElement>("body");
-const text = () => cur!.replica.doc.loro.getText("body");
+const text = () => cur!.replica.doc.crdt.getText("body");
 const render = () => {
   if (!cur || ta.value === text().toString()) return;
   const caret = ta.selectionStart;
@@ -121,7 +121,7 @@ async function select(noteName: string) {
   $("no-proposals").hidden = false;
   peers.clear();
   const replica = await ws.open(noteName);
-  cur = { name: noteName, replica, unsub: replica.doc.loro.subscribe((e) => { if (e.by !== "local") render(); }) };
+  cur = { name: noteName, replica, unsub: replica.doc.crdt.subscribe((e) => { if (e.by !== "local") render(); }) };
   $("title").textContent = ws.list().find((e) => e.name === noteName)?.title ?? noteName;
   ta.value = "";
   render();
@@ -196,8 +196,8 @@ async function showProposal(p: Proposal) {
   const fork = await openFork(replica, p.fork.split("~")[1], new MemoryStorage());
   reviews.set(p.fork, { fork, el, p });
   const show = () => renderDiff(pre, previewMerge(replica.doc, fork.doc));
-  fork.doc.loro.subscribe(show);
-  replica.doc.loro.subscribe(show);
+  fork.doc.crdt.subscribe(show);
+  replica.doc.crdt.subscribe(show);
   await relay.attach(fork, keyringFor(keys, fork.docId));
   show();
   accept.onclick = async () => {

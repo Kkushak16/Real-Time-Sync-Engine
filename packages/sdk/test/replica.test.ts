@@ -11,9 +11,9 @@ import { CrdtDoc } from "../src/doc.js";
 const dir = mkdtempSync(join(tmpdir(), "rtse-replica-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-const text = (r: Replica) => r.doc.loro.getText("t").toString();
+const text = (r: Replica) => r.doc.crdt.getText("t").toString();
 const type = (r: Replica, s: string) => {
-  const t = r.doc.loro.getText("t");
+  const t = r.doc.crdt.getText("t");
   t.insert(t.length, s);
   r.commit();
 };
@@ -147,10 +147,10 @@ describe("safeVersion (spec §11)", () => {
     const append = storage.appendLocal.bind(storage);
     storage.appendLocal = async (doc, u) => { await new Promise((r) => setTimeout(r, 50)); return append(doc, u); };
     const r = await Replica.open({ docId: "d", storage, channel: false });
-    r.doc.loro.getText("t").insert(0, "a");
+    r.doc.crdt.getText("t").insert(0, "a");
     r.commit(); // queued; depends on nothing
     const other = new CrdtDoc();
-    other.loro.getText("t").insert(0, "x");
+    other.crdt.getText("t").insert(0, "x");
     other.commit();
     r.doc.import(other.exportSince()); // arrives while the write above is still pending
     // The queued edit was made without "x": history up to "x" must not count as safe to cut.

@@ -77,7 +77,7 @@ async function setup(initial: string) {
   });
   await conn.attach(main, keys);
   conn.start();
-  main.doc.loro.getText("body").insert(0, initial);
+  main.doc.crdt.getText("body").insert(0, initial);
   main.commit();
   await waitFor(async () => { await main.flush(); return (await main.pending()).length === 0; }, "human's text on the relay");
 
@@ -128,7 +128,7 @@ describe("MCP server: an agent edits through MCP, a human reviews (phase 5 exit 
     const r = await call("propose_edit", { title: "Colour fix", summary: "brown -> red", edits: [{ find: "brown", replace: "red" }] });
     expect(r.isError).toBe(false);
     const { fork } = r.json();
-    expect(main.doc.loro.getText("body").toString()).toBe("The quick brown fox jumps."); // main untouched until review
+    expect(main.doc.crdt.getText("body").toString()).toBe("The quick brown fox jumps."); // main untouched until review
     await waitFor(() => presence.some((p) => p.kind === "agent" && p.status === "editing"), "agent presence");
     await waitFor(() => proposals.some((p) => p.fork === fork), "proposal reaches the human");
     expect(proposals.find((p) => p.fork === fork)).toMatchObject({ kind: "agent", title: "Colour fix", summary: "brown -> red" });
@@ -139,7 +139,7 @@ describe("MCP server: an agent edits through MCP, a human reviews (phase 5 exit 
 
     const verdict = (await call("wait_for_review", { fork, timeout_seconds: 10 })).json();
     expect(verdict).toMatchObject({ state: "accepted", text: "The quick red fox jumps." });
-    expect(main.doc.loro.getText("body").toString()).toBe("The quick red fox jumps.");
+    expect(main.doc.crdt.getText("body").toString()).toBe("The quick red fox jumps.");
     expect((await call("list_proposals")).json()).toEqual([expect.objectContaining({ fork, state: "accepted", by_agent: true })]);
   });
 
@@ -148,7 +148,7 @@ describe("MCP server: an agent edits through MCP, a human reviews (phase 5 exit 
     const { fork } = (await call("propose_edit", { title: "Rewrite", edits: [{ find: "Keep", replace: "Delete" }] })).json();
     await review(fork, false);
     expect((await call("wait_for_review", { fork, timeout_seconds: 10 })).json().state).toBe("rejected");
-    expect(main.doc.loro.getText("body").toString()).toBe("Keep this sentence.");
+    expect(main.doc.crdt.getText("body").toString()).toBe("Keep this sentence.");
     expect((await call("read_document")).json().text).toBe("Keep this sentence.");
   });
 

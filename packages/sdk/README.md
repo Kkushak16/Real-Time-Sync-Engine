@@ -1,7 +1,7 @@
 # @rtse/sdk
 
 Local-first client SDK for the Real-Time Sync Engine:
-- a CRDT document (Loro);
+- a CRDT document (our Rust CRDT, compiled to WASM; ADR-0010);
 - local persistence and an outbox;
 - sync between browser tabs;
 - a verified connection to the Go relay.
@@ -17,8 +17,8 @@ const storage = await IndexedDbStorage.open();           // browser
 
 const doc = await Replica.open({ docId: "notes-1", storage });
 
-doc.doc.loro.getText("body").insert(0, "Hello");
-doc.doc.loro.getMap("meta").set("title", "My note");
+doc.doc.crdt.getText("body").insert(0, "Hello");
+doc.doc.crdt.getMap("meta").set("title", "My note");
 doc.commit();             // persisted, queued for the relay, sent to other tabs
 
 await doc.flush();        // wait until it is durable
@@ -55,7 +55,7 @@ Updates and presence are encrypted end to end (XChaCha20-Poly1305) and every env
 Nothing to call: the connection reports the oldest version this device still needs, and builds a signed, encrypted shallow snapshot when the relay asks. A new device starts from that snapshot instead of the whole history. Two error kinds come from it:
 
 - `snapshot`: the relay served a snapshot that drops edits this device already saw. Syncing stops for the doc.
-- `evicted`: this device was offline longer than the relay's `-max-offline`, and its queued edits depend on history that was compacted away. Syncing stops; the local edits stay in the replica. Copy them out (for example `doc.loro.toJSON()`) and re-apply them to a fresh replica.
+- `evicted`: this device was offline longer than the relay's `-max-offline`, and its queued edits depend on history that was compacted away. Syncing stops; the local edits stay in the replica. Copy them out (for example `doc.crdt.toJSON()`) and re-apply them to a fresh replica.
 
 ### Agents and proposals
 
@@ -67,7 +67,7 @@ import { openFork, previewMerge, keyringFor } from "@rtse/sdk";
 // Agent
 const fork = await openFork(doc, "claude-1", new MemoryStorage());   // starts from doc's current state
 await relay.attach(fork, keyringFor(keys, fork.docId));              // same keys, fork's own id
-fork.doc.loro.getText("body").update("improved text"); fork.commit();
+fork.doc.crdt.getText("body").update("improved text"); fork.commit();
 const unpin = relay.pin(doc.docId, doc.doc.version());               // keep the base through compaction
 relay.propose(doc.docId, fork.docId, { title: "Tighten intro", summary: "...", base: doc.doc.version() });
 
@@ -105,7 +105,7 @@ const backup = await sealKeyring(keys, recovery.publicKey);     // store anywher
 const ws = await Workspace.open({ id: "team", keys, storage, relay, window: 50 });
 ws.list();                          // every document, newest first: { name, title, updated }
 const plan = await ws.open("Q3 plan"); // fetched on demand if outside the window
-plan.doc.loro.getText("t").insert(0, "Goals");
+plan.doc.crdt.getText("t").insert(0, "Goals");
 plan.commit();
 ws.touch("Q3 plan", "Q3 plan");     // bump it in the index; other devices' windows follow
 ws.close("Q3 plan");                // stays synced only while in the window
@@ -115,7 +115,7 @@ ws.close("Q3 plan");                // stays synced only while in the window
 
 | Export | What |
 |---|---|
-| `CrdtDoc` | Thin wrapper over Loro: `version`, `exportSince`, `import`, `snapshot`, `fork`, `onLocalUpdate` |
+| `CrdtDoc` | Thin wrapper over the CRDT: `version`, `exportSince`, `import`, `snapshot`, `fork`, `onLocalUpdate` |
 | `Replica` | One open document: loads from storage, persists each commit, queues it, syncs tabs |
 | `MemoryStorage` | Tests, throwaway docs |
 | `IndexedDbStorage` | Browser |

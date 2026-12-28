@@ -1,103 +1,103 @@
-import { decodeImportBlobMeta, LoroDoc, VersionVector } from "loro-crdt";
+import { Doc, decodeVersion, encodeVersion } from "./crdt.js";
 
 /**
- * Thin seam over Loro (ADR-0001). Sync, storage and transport code only use these
+ * Thin seam over the CRDT (ADR-0001, ADR-0010). Sync, storage and transport code only use these
  * methods, so the CRDT can be swapped without touching them.
- * Apps edit through `loro` directly (getText, getMap, ...), then call `commit()`.
+ * Apps edit through `crdt` directly (getText, getMap, ...), then call `commit()`.
  */
 export class CrdtDoc {
-  readonly loro: LoroDoc;
+  readonly crdt: Doc;
 
-  constructor(loro: LoroDoc = new LoroDoc()) {
-    this.loro = loro;
+  constructor(crdt: Doc = new Doc()) {
+    this.crdt = crdt;
   }
 
   /** Encoded version vector: what this replica has seen. */
   version(): Uint8Array {
-    return this.loro.oplogVersion().encode();
+    return this.crdt.version();
   }
 
   /** Updates the holder of `version` is missing; all updates when omitted. */
   exportSince(version?: Uint8Array): Uint8Array {
-    return version
-      ? this.loro.export({ mode: "update", from: VersionVector.decode(version) })
-      : this.loro.export({ mode: "update" });
+    return this.crdt.exportFrom(version);
   }
 
   snapshot(): Uint8Array {
-    return this.loro.export({ mode: "snapshot" });
+    return this.crdt.snapshot();
   }
 
   /** Idempotent and order-independent: duplicates and out-of-order updates are fine. */
   import(update: Uint8Array): void {
-    this.loro.import(update);
+    this.crdt.import(update);
   }
 
   importBatch(updates: Uint8Array[]): void {
-    if (updates.length) this.loro.importBatch(updates);
+    if (updates.length) this.crdt.importBatch(updates);
   }
 
   commit(): void {
-    this.loro.commit();
+    this.crdt.commit();
   }
 
   /** Fires once per local commit with the encoded update. Returns unsubscribe. */
   onLocalUpdate(cb: (update: Uint8Array) => void): () => void {
-    return this.loro.subscribeLocalUpdates(cb);
+    return this.crdt.subscribeLocalUpdates(cb);
   }
 
   /** Independent copy with a new peer id; merge back with `import(fork.exportSince(base))`. */
   fork(): CrdtDoc {
-    return new CrdtDoc(this.loro.fork());
+    return new CrdtDoc(this.crdt.fork());
   }
 
   toJSON(): unknown {
-    return this.loro.toJSON();
+    return this.crdt.toJSON();
   }
 
   // ---- Compaction (spec §11) ------------------------------------------------------------
 
   isEmpty(): boolean {
-    return this.loro.oplogVersion().toJSON().size === 0;
+    return decodeVersion(this.crdt.version()).size === 0;
   }
 
   /**
    * The oldest version any update this replica still has to send can depend on: the current
-   * version, lowered by the dependencies of each queued (unacknowledged) local update.
+   * version, lowered by the start version of each queued (unacknowledged) local update.
    * History before this point may be compacted away without breaking this replica.
    */
   safeVersion(pending: Uint8Array[]): Uint8Array {
-    let vv = this.loro.oplogVersion();
-    for (const u of pending) {
-      vv = minVV(vv, this.loro.frontiersToVV(decodeImportBlobMeta(u, false).startFrontiers));
-    }
-    return vv.encode();
+    return CrdtDoc.minVersion([this.crdt.version(), ...pending.map((u) => this.crdt.updateStart(u))]);
   }
 
   /** Element-wise minimum: the version every given replica has reached. */
   static minVersion(versions: Uint8Array[]): Uint8Array {
-    return versions.map((v) => VersionVector.decode(v)).reduce(minVV).encode();
+    const [first, ...rest] = versions.map(decodeVersion);
+    for (const v of rest) {
+      for (const [peer, n] of first) {
+        const m = Math.min(n, v.get(peer) ?? 0);
+        if (m > 0) first.set(peer, m);
+        else first.delete(peer);
+      }
+    }
+    return encodeVersion(first);
   }
 
   /** True if `version` includes everything in `root`. */
   static covers(version: Uint8Array, root: Uint8Array): boolean {
-    const v = VersionVector.decode(version).toJSON();
-    for (const [peer, n] of VersionVector.decode(root).toJSON()) if ((v.get(peer) ?? 0) < n) return false;
+    const v = decodeVersion(version);
+    for (const [peer, n] of decodeVersion(root)) if ((v.get(peer) ?? 0) < n) return false;
     return true;
   }
 
-  /** Current state with history before `root` dropped (Loro shallow snapshot). Null if nothing to cut. */
+  /** Current state with history before `root` dropped. Null if nothing to cut. */
   shallowSnapshot(root: Uint8Array): Uint8Array | null {
-    const frontiers = this.loro.vvToFrontiers(VersionVector.decode(root));
-    if (!frontiers.length) return null;
-    return this.loro.export({ mode: "shallow-snapshot", frontiers });
+    return this.crdt.shallowSnapshot(root);
   }
 
   /** The version a (shallow) snapshot contains. */
   static snapshotVersion(snapshot: Uint8Array): Uint8Array {
-    const tmp = new LoroDoc();
+    const tmp = new Doc();
     tmp.import(snapshot);
-    return tmp.oplogVersion().encode();
+    return tmp.version();
   }
 
   /**
@@ -107,23 +107,13 @@ export class CrdtDoc {
    */
   updateFromSnapshot(snapshot: Uint8Array): Uint8Array | null {
     if (this.isEmpty()) return snapshot;
-    const tmp = new LoroDoc();
+    const tmp = new Doc();
     tmp.import(snapshot);
-    if (!CrdtDoc.covers(this.version(), tmp.shallowSinceVV().encode())) return null;
+    if (!CrdtDoc.covers(this.version(), tmp.shallowRoot())) return null;
     try {
-      return tmp.export({ mode: "update", from: this.loro.oplogVersion() });
+      return tmp.exportFrom(this.version());
     } catch {
       return null;
     }
   }
-}
-
-function minVV(a: VersionVector, b: VersionVector): VersionVector {
-  const bm = b.toJSON();
-  const out = new Map<`${number}`, number>();
-  for (const [peer, n] of a.toJSON()) {
-    const m = Math.min(n, bm.get(peer) ?? 0);
-    if (m > 0) out.set(peer, m);
-  }
-  return new VersionVector(out);
 }

@@ -16,15 +16,14 @@
     "node": ">=22.5"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').copyFileSync('src/crdt.wasm', 'dist/crdt.wasm')\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
     "@noble/ciphers": "^2.5.0",
     "@noble/hashes": "^2.5.1",
-    "cbor-x": "^1.6.9",
-    "loro-crdt": "^1.21.2"
+    "cbor-x": "^1.6.9"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

@@ -1,4 +1,4 @@
-# Sync Protocol v0.8
+# Sync Protocol v0.9
 
 Status: **frozen 2026-12-25 (v0.7).** Changes need a new version and a changelog entry. Implemented by `relay/` (Go) and `packages/sdk` (TypeScript). The two implementations are checked against shared test vectors in [`vectors.json`](vectors.json).
 
@@ -17,7 +17,7 @@ Status: **frozen 2026-12-25 (v0.7).** Changes need a new version and a changelog
 | `device` | Ed25519 public key, 32 bytes. Equals the token's `sub`. |
 | `seq` | u64 ≥ 1, unique per (`doc`, `device`). It is assigned in commit order, but may **arrive** out of order. |
 | `pos` | u64 ≥ 1, the relay's log position per document. Strictly increasing and never reused. |
-| `vv` | Loro version vector, encoded bytes. Opaque to the relay; clients report it for compaction (§11). |
+| `vv` | CRDT version vector, encoded bytes (peer → ops seen, as LEB128 pairs). Opaque to the relay; clients report it for compaction (§11). |
 | `key` | u32 ≥ 1, the document key epoch that encrypted `ct` (§10). |
 
 ## 3. Authentication
@@ -84,7 +84,7 @@ env = CBOR {
   prev_pos,    # position of the last log entry the author had seen (0 if none)
   prev_hash,   # that entry's hash (genesis if prev_pos is 0)
   nonce,       # 24 bytes (§10)
-  ct,          # XChaCha20-Poly1305 ciphertext of the Loro update (§10)
+  ct,          # XChaCha20-Poly1305 ciphertext of the CRDT update (§10)
   sig          # Ed25519, 64 bytes (below)
 }
 ```
@@ -181,14 +181,14 @@ The relay cannot read documents, so a client builds the compacted state and the 
 - **REPORT.** A client sends `REPORT {doc, vv}` with its safe version after **every** `SYNC` catch-up (before any `UPDATE`), including on reconnect, and whenever that version changes, at most once a second. A report sent just before the relay crashed may be lost, so a client never skips the report after a catch-up. The relay stores `(doc, device, vv, seen)`. On `SUBSCRIBE` it also stores an **empty report** for a device it has none for. An empty report means "may hold edits on any history". The relay sends no `COMPACT_REQ` while a report within `max-offline` is empty. A report needs a subscription (`4403`) and fits in 4 KiB (`4413`).
 - **Trigger.** The relay asks for compaction when `head − upto ≥ compact-every` (default 1,000) or, when `compact-age` is set, when the oldest unpruned entry is older than that. Only one request per document is outstanding; it expires after 1 minute.
 - **COMPACT_REQ.** The relay sends `{doc, id, reports}` to one subscribed `write:main` client. `reports` lists every device seen within `max-offline` (default 30 days). Devices silent for longer are left out: they are **evicted**.
-- **The compactor** takes the minimum of its own fresh safe version and the other reports: that is the root. It builds a Loro shallow snapshot rooted there, so every listed device can still merge its queue. It answers `COMPACT_PUT {doc, id, snap}` with `upto` = its cursor `pos`. If there is nothing to cut, or on any error, it **declines** with an empty `snap`.
+- **The compactor** takes the minimum of its own fresh safe version and the other reports: that is the root. It builds a shallow snapshot rooted there (the state at the root plus every later change), so every listed device can still merge its queue. It answers `COMPACT_PUT {doc, id, snap}` with `upto` = its cursor `pos`. If there is nothing to cut, or on any error, it **declines** with an empty `snap`.
 - **Snapshot record:**
   ```
   snap = CBOR { doc, device, upto, hash, root, key, nonce, ct, sig }
   ```
   `hash` is the log's hash at `upto`; `root` is the encoded root version. `ct` is the snapshot under epoch `key` with a random 24-byte nonce and `AD = CBOR{doc, device, upto, key, t: "snapshot"}`. `sig = Ed25519(device key, "rtse/snap/v1" ‖ CBOR{every field but sig})`. Shared vector: `vectors.json` → `snapshot`.
 - **The relay checks** `write:main` and a subscription (`4403`), the record's doc, `device` = token `sub` and signature (`4422`), `upto ≤ head` (`4409`), and `hash` = its hash at `upto` (`4422`). A PUT whose request expired or was voided is dropped without an error, because an honest client can lose that race. A PUT that does not advance `upto` counts as a decline.
-- **Voiding.** A report from a device not in the outstanding request voids it, and the relay asks again. A newer report from a listed device marks it for a recheck: if the compactor then declines, the relay asks again at once.
+- **Voiding.** A report or a `SUBSCRIBE` from a device not in the outstanding request voids it, and the relay asks again. A newer report from a listed device marks it for a recheck: if the compactor then declines, the relay asks again at once.
 - **Pruning.** The relay stores the record and empties the envelope bytes of every entry at `pos ≤ upto`. It keeps each entry's `pos`, `hash`, `device`, `seq` and a hash of `ct`. So the chain still audits and retransmits are still recognised (§6).
 - **Sync after compaction.** The first `SYNC` frame carries `root`. A client whose cursor is below `upto` (including a new one) also gets `snap`, and entries continue from `upto + 1`.
 - **Client checks** on a snapshot: the signature and sizes (`signature`), a known epoch (`key`), decryption (`crypto`), `upto` above the cursor (`chain`). A client that has history also checks that the snapshot covers its safe version; otherwise the snapshot drops edits it saw (**snapshot**, threat model T10). A non-empty document imports only the updates the snapshot holds beyond its own version.
@@ -217,6 +217,10 @@ A workspace is many documents that share one key ring, plus an encrypted index o
 - **Grants.** A token `docs` entry `w/*` covers every document whose main id starts with `w/`, and their forks.
 
 ## Changelog
+
+- **v0.9 (2026-12-29):**
+  1. Payloads are rtse-crdt updates and snapshots (format `rc2`, ADR-0010), not Loro. The relay does not change, because it never reads them. Documents written by v0.8 clients cannot be read.
+  2. A `SUBSCRIBE` from a device that the outstanding `COMPACT_REQ` did not list voids that request, the same as such a device's `REPORT` does (§11). Before this, a device that subscribed while a request was pending could be compacted past and evicted. The chaos test found this under load.
 
 - **v0.8 (2026-12-28):** two fewer round trips when connecting (§3).
   1. The relay sends `CHALLENGE` on connect instead of after `HELLO`. A v0.7 client still works: it sends `HELLO` on open and answers the challenge.

@@ -2,7 +2,7 @@
 
 A local-first sync engine where **the server only ever sees ciphertext** and **AI agents are scoped, auditable collaborators**.
 
-> Status: **all seven phases built** (protocol v0.8). The roadmap is in [docs/roadmap.md](docs/roadmap.md); measured numbers are in [docs/benchmark-report.md](docs/benchmark-report.md).
+> Status: **all seven phases built** (protocol v0.9). The roadmap is in [docs/roadmap.md](docs/roadmap.md); measured numbers are in [docs/benchmark-report.md](docs/benchmark-report.md).
 
 ## Try it
 
@@ -44,7 +44,7 @@ None of these ideas is new on its own. secsync already relays E2E-encrypted CRDT
 
 | Layer | Choice |
 |---|---|
-| CRDT core | [Loro](https://loro.dev) (Rust, JS/WASM bindings) |
+| CRDT core | Our own, in Rust compiled to WASM (`crdt/`, 40 KB brotli; [ADR-0010](docs/adr/0010-own-rust-crdt.md)). It replaced Loro. |
 | Client SDK | TypeScript; IndexedDB (browser), SQLite (Node) |
 | Relay | Go + WebSocket; SQLite append-only log |
 | Crypto | XChaCha20-Poly1305 and BLAKE2b (`@noble`), Ed25519 and X25519 (WebCrypto) |
@@ -58,12 +58,13 @@ The reasons for each choice are in [docs/adr/](docs/adr/).
 ```
 docs/
   roadmap.md            phases and exit criteria
-  spec/protocol.md      wire protocol v0.8
+  spec/protocol.md      wire protocol v0.9
   threat-model.md       what the relay can and cannot learn
   adr/                  architecture decision records
   research/             benchmarks, claim verification, prior art
   benchmark-report.md   every measured number in one place
-packages/sdk/           TypeScript client SDK (Loro, storage, outbox, tabs, relay, encryption, forks, workspaces)
+crdt/                   Rust CRDT (text, list, map), compiled to WASM
+packages/sdk/           TypeScript client SDK (CRDT wrapper, storage, outbox, tabs, relay, encryption, forks, workspaces)
 packages/mcp/           MCP server: AI agents propose edits on forks
 relay/                  Go relay (WebSocket, SQLite hash-chained log, tokens, limits, compaction, audit)
 examples/notes/         notes demo (dev only; `docker compose up` or `npm run demo`)

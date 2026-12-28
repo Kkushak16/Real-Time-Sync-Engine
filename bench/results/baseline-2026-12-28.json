@@ -1,0 +1,58 @@
+{
+  "ops": 20000,
+  "offline": 1000,
+  "seed": 42,
+  "node": "v24.15.0",
+  "results": [
+    {
+      "library": "yjs",
+      "editMs": 139.3,
+      "opsPerSec": 143575,
+      "snapshotBytes": 147057,
+      "textBytes": 12172,
+      "overheadX": 12.08,
+      "loadMs": 27.4,
+      "reconnectDeltaBytes": 29377,
+      "fullStateBytes": 308737,
+      "converged": true
+    },
+    {
+      "library": "automerge",
+      "editMs": 1453.1,
+      "opsPerSec": 13764,
+      "snapshotBytes": 83036,
+      "textBytes": 12172,
+      "overheadX": 6.82,
+      "loadMs": 90.4,
+      "reconnectDeltaBytes": 207468,
+      "fullStateBytes": 178243,
+      "converged": true
+    },
+    {
+      "library": "loro",
+      "editMs": 107.3,
+      "opsPerSec": 186393,
+      "snapshotBytes": 122701,
+      "textBytes": 12172,
+      "overheadX": 10.08,
+      "loadMs": 4.7,
+      "reconnectDeltaBytes": 9907,
+      "fullStateBytes": 268837,
+      "converged": true,
+      "shallowSnapshotBytes": 40490
+    },
+    {
+      "library": "rtse",
+      "editMs": 147.8,
+      "opsPerSec": 135318,
+      "snapshotBytes": 204190,
+      "textBytes": 12172,
+      "overheadX": 16.78,
+      "loadMs": 28,
+      "reconnectDeltaBytes": 21191,
+      "fullStateBytes": 429549,
+      "converged": true,
+      "shallowSnapshotBytes": 236139
+    }
+  ]
+}

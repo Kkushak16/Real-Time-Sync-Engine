@@ -28,7 +28,7 @@ const isMsg = (m: unknown): m is Msg =>
 
 /**
  * One open document on this device: a CRDT doc, persisted locally, kept in sync with
- * other tabs. Edit through `doc.loro`, then call `commit()`.
+ * other tabs. Edit through `doc.crdt`, then call `commit()`.
  *
  * Tabs of one origin share Storage, so updates arriving over the channel are not
  * persisted again: the tab that created them already did.

@@ -1,5 +1,5 @@
 // Forks and merge review (spec §12, ADR-0005). An agent edits a fork; a human previews and merges it.
-import type { ContainerID, JsonDiff } from "loro-crdt";
+import { splice } from "./crdt.js";
 import { CrdtDoc } from "./doc.js";
 import { Replica } from "./replica.js";
 import type { Storage } from "./storage/types.js";
@@ -32,8 +32,8 @@ export interface MergePreview {
   /** Main as it is, and as it would be after the merge (`toJSON`). */
   before: unknown;
   after: unknown;
-  /** Loro's per-container diff from main to the merged state. */
-  diff: [ContainerID, JsonDiff][];
+  /** Per text container, the change from main to the merged state as retain/delete/insert steps. */
+  diff: [string, TextDiff][];
   /** Pass to `main.merge(update)` to accept. */
   update: Uint8Array;
 }
@@ -48,7 +48,25 @@ export function previewMerge(main: CrdtDoc, fork: CrdtDoc): MergePreview {
   return {
     before: main.toJSON(),
     after: preview.toJSON(),
-    diff: preview.loro.diff(main.loro.frontiers(), preview.loro.frontiers(), true),
+    diff: textDiffs(main.toJSON() as Record<string, unknown>, preview.toJSON() as Record<string, unknown>),
     update: preview.exportSince(main.version()),
   };
+}
+
+export type TextDiff = { type: "text"; diff: ({ retain: number } | { delete: number } | { insert: string })[] };
+
+/** Text containers that differ, each as one splice (see `splice`). */
+function textDiffs(before: Record<string, unknown>, after: Record<string, unknown>): [string, TextDiff][] {
+  const out: [string, TextDiff][] = [];
+  for (const [name, next] of Object.entries(after)) {
+    const prev = before[name] ?? "";
+    if (typeof next !== "string" || typeof prev !== "string" || prev === next) continue;
+    const { at, del, ins } = splice(prev, next);
+    const diff: TextDiff["diff"] = [];
+    if (at) diff.push({ retain: at });
+    if (del) diff.push({ delete: del });
+    if (ins) diff.push({ insert: ins });
+    out.push([name, { type: "text", diff }]);
+  }
+  return out;
 }

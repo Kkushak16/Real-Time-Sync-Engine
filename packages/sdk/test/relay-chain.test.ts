@@ -46,7 +46,7 @@ const remote = (async () => {
 async function remoteEnv(seq: number, text: string, o: { ring?: Keyring; prev?: [number, Uint8Array]; alter?: (e: Envelope) => void } = {}) {
   const { key, pub } = await remote;
   const d = new CrdtDoc();
-  d.loro.getText("t").insert(0, text);
+  d.crdt.getText("t").insert(0, text);
   d.commit();
   const body = { doc: "d", device: pub, seq, ...encryptUpdate(o.ring ?? ring, pub, seq, d.exportSince()), vv: d.version(), prev_pos: o.prev?.[0] ?? 0, prev_hash: o.prev?.[1] ?? GENESIS };
   const env = decode<Envelope>(await sealEnvelope(key, body));
@@ -94,8 +94,8 @@ describe("client verifies the relay's hash chain", () => {
     const env = await remoteEnv(1, "honest");
     const { replica, relay, errors, until } = await run(relayScript((_, __, reply) =>
       reply(T.Sync, { doc: "d", head_pos: 1, entries: [{ pos: 1, hash: chainHash(GENESIS, env), env }], done: true })));
-    await until(() => replica.doc.loro.getText("t").toString() === "honest");
-    expect(replica.doc.loro.getText("t").toString()).toBe("honest");
+    await until(() => replica.doc.crdt.getText("t").toString() === "honest");
+    expect(replica.doc.crdt.getText("t").toString()).toBe("honest");
     expect(errors).toEqual([]);
     await relay.close();
   });
@@ -107,7 +107,7 @@ describe("client verifies the relay's hash chain", () => {
       reply(T.Sync, { doc: "d", head_pos: 1, entries: [{ pos: 1, hash: chainHash(GENESIS, original), env }], done: true })));
     await until(() => errors.length > 0);
     expect((errors[0] as RelayError).kind).toBe("chain");
-    expect(replica.doc.loro.getText("t").toString()).toBe(""); // nothing applied
+    expect(replica.doc.crdt.getText("t").toString()).toBe(""); // nothing applied
     await relay.close();
   });
 
@@ -130,7 +130,7 @@ describe("client verifies the relay's hash chain", () => {
         },
       ),
       (r) => {
-        r.doc.loro.getText("t").insert(0, "mine");
+        r.doc.crdt.getText("t").insert(0, "mine");
         r.commit();
       },
     );
@@ -153,7 +153,7 @@ describe("client verifies authors and encryption", () => {
   it("rejects an entry whose author signature does not verify", async () => {
     // A relay (or anyone) changing a signed field, then re-chaining the log so the hashes match.
     const replica = await expectHalt("signature", await remoteEnv(1, "x", { alter: (e) => void (e.vv = new Uint8Array([9])) }));
-    expect(replica.doc.loro.getText("t").toString()).toBe("");
+    expect(replica.doc.crdt.getText("t").toString()).toBe("");
   });
 
   it("rejects an entry encrypted under a key that is not the document's", async () => {
@@ -166,7 +166,7 @@ describe("client verifies authors and encryption", () => {
     const first = await remoteEnv(1, "old ");
     const firstHash = chainHash(GENESIS, first);
     const replica = await expectHalt("key", first, await remoteEnv(2, "new", { ring: newer, prev: [1, firstHash] }));
-    expect(replica.doc.loro.getText("t").toString()).toBe("old ");
+    expect(replica.doc.crdt.getText("t").toString()).toBe("old ");
     expect((await replica.getCursor())?.pos).toBe(1); // resumes after entry 1 once the key arrives
   });
 
@@ -185,7 +185,7 @@ describe("client verifies authors and encryption", () => {
     const e2 = await remoteEnv(2, "b", { prev: [1, h1] });
     const e3 = await remoteEnv(3, "c", { prev: [1, h1] }); // author lagged one entry behind: fine
     const { replica, relay, errors, until } = await run(serves(e1, e2, e3));
-    await until(() => replica.doc.loro.getText("t").toString().length === 3);
+    await until(() => replica.doc.crdt.getText("t").toString().length === 3);
     expect(errors).toEqual([]);
     await relay.close();
   });
@@ -196,10 +196,10 @@ describe("client checks compaction snapshots (spec §11, threat model T10)", () 
   async function snapshotOf(text: string, upto: number, alter?: (b: Uint8Array) => void) {
     const { key, pub } = await remote;
     const d = new CrdtDoc();
-    d.loro.getText("t").insert(0, text);
+    d.crdt.getText("t").insert(0, text);
     d.commit();
     const snap = await sealSnapshot(ring, key, {
-      device: pub, upto, hash: new Uint8Array(32).fill(5), root: d.version(), data: d.loro.export({ mode: "snapshot" }),
+      device: pub, upto, hash: new Uint8Array(32).fill(5), root: d.version(), data: d.crdt.snapshot(),
     });
     alter?.(snap);
     return snap;
@@ -210,7 +210,7 @@ describe("client checks compaction snapshots (spec §11, threat model T10)", () 
   it("a new device starts from a valid snapshot", async () => {
     const snap = await snapshotOf("from snapshot", 4);
     const { replica, relay, errors, until } = await run(servesSnapshot(snap, 4));
-    await until(() => replica.doc.loro.getText("t").toString() === "from snapshot");
+    await until(() => replica.doc.crdt.getText("t").toString() === "from snapshot");
     expect(errors).toEqual([]);
     expect((await replica.getCursor())?.pos).toBe(4);
     await relay.close();
@@ -228,14 +228,14 @@ describe("client checks compaction snapshots (spec §11, threat model T10)", () 
     const snap = await snapshotOf("rewritten history", 4); // does not contain "seen"
     const { replica, relay, errors, until } = await run(servesSnapshot(snap, 4), async (r) => {
       const d = new CrdtDoc();
-      d.loro.getText("t").insert(0, "seen");
+      d.crdt.getText("t").insert(0, "seen");
       d.commit();
       await r.applyRemote(d.exportSince()); // as if from log entry 1
       await r.setCursor({ pos: 1, hash: new Uint8Array(32).fill(1) });
     });
     await until(() => errors.length > 0);
     expect((errors[0] as RelayError).kind).toBe("snapshot");
-    expect(replica.doc.loro.getText("t").toString()).toBe("seen"); // untouched
+    expect(replica.doc.crdt.getText("t").toString()).toBe("seen"); // untouched
     await relay.close();
   });
 });

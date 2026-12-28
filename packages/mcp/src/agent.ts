@@ -60,7 +60,7 @@ export class AgentSession {
 
   /** The document's current text. */
   text(): string {
-    return this.main.doc.loro.getText(this.cfg.text ?? "body").toString();
+    return this.main.doc.crdt.getText(this.cfg.text ?? "body").toString();
   }
 
   async ready(ms = 10_000): Promise<void> {
@@ -100,7 +100,7 @@ export class AgentSession {
     const base = this.main.doc.version();
     const fork = await openFork(this.main, `${slug(this.name)}-${randomHex(4)}`, new MemoryStorage());
     await this.relay.attach(fork, keyringFor(this.cfg.keys, fork.docId));
-    fork.doc.loro.getText(this.cfg.text ?? "body").update(next);
+    fork.doc.crdt.getText(this.cfg.text ?? "body").update(next);
     fork.commit();
     await until(async () => {
       await fork.flush();

@@ -6,9 +6,9 @@ import { Replica } from "../src/replica.js";
 import { MemoryStorage } from "../src/storage/memory.js";
 
 const open = (docId: string, storage = new MemoryStorage()) => Replica.open({ docId, storage, channel: false });
-const text = (r: Replica | CrdtDoc) => ("doc" in r ? r.doc : r).loro.getText("body").toString();
+const text = (r: Replica | CrdtDoc) => ("doc" in r ? r.doc : r).crdt.getText("body").toString();
 const write = (r: Replica, s: string) => {
-  r.doc.loro.getText("body").update(s);
+  r.doc.crdt.getText("body").update(s);
   r.commit();
 };
 
@@ -69,7 +69,7 @@ describe("forks (spec §12)", () => {
     write(fork, "base text, improved");
     const main = await open("d");
     main.doc.import(full.doc.shallowSnapshot(base)!); // what a new device gets after compaction pinned at base
-    expect(main.doc.loro.isShallow()).toBe(true);
+    expect(main.doc.crdt.isShallow()).toBe(true);
     const p = previewMerge(main.doc, fork.doc);
     await main.merge(p.update);
     expect(text(main)).toBe("base text, improved");

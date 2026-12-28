@@ -1,6 +1,6 @@
 # ADR-0001: Use Loro as the CRDT core
 
-- Status: Accepted
+- Status: Superseded by [ADR-0010](0010-own-rust-crdt.md) (2026-12-29): the WASM size dominated the demo's first load
 - Date: 2026-12-23
 
 ## Context

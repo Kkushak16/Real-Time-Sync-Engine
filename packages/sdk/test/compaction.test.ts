@@ -2,9 +2,9 @@
 import { describe, expect, it } from "vitest";
 import { CrdtDoc } from "../src/doc.js";
 
-const text = (d: CrdtDoc) => d.loro.getText("t").toString();
+const text = (d: CrdtDoc) => d.crdt.getText("t").toString();
 const edit = (d: CrdtDoc, s: string, del = 0) => {
-  const t = d.loro.getText("t");
+  const t = d.crdt.getText("t");
   if (del) t.delete(0, Math.min(del, t.length));
   t.insert(t.length, s);
   d.commit();
@@ -74,13 +74,17 @@ describe("shallow snapshots at the fleet's frontier", () => {
   it("ignoring it (evicted) would break the merge, so the replica is told instead", () => {
     const { a, b, bQueue } = fleet();
     const snap = a.shallowSnapshot(a.safeVersion([]))!; // b left out of the frontier
-    // The trade-off: b's old version held history back; without it the snapshot shrinks a lot.
+    // The trade-off: b's old version held history back; without it the snapshot is smaller
+    // (the base keeps every item, tombstones included, with its origins).
     const held = a.shallowSnapshot(CrdtDoc.minVersion([a.safeVersion([]), b.safeVersion(bQueue)]))!;
-    expect(snap.length * 2).toBeLessThan(held.length);
+    expect(snap.length).toBeLessThan(held.length);
     const c = new CrdtDoc();
     c.import(c.updateFromSnapshot(snap)!);
-    expect(() => { for (const u of bQueue) c.import(u); }).toThrow(); // why the frontier matters
     expect(b.updateFromSnapshot(snap)).toBeNull(); // b learns it was evicted
+    // The base keeps every item with its origins, so even edits made before the root still merge
+    // identically on a shallow replica (Loro could not place them; the protocol stays conservative).
+    for (const u of bQueue) { c.import(u); a.import(u); }
+    expect(text(c)).toBe(text(a));
   });
 
   it("a replica ahead of the snapshot in its own unsent edits still catches up", () => {

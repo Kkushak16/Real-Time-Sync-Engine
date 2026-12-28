@@ -46,7 +46,7 @@ export class Workspace {
     const index = await Replica.open({ docId: id, storage: opts.storage, channel: opts.tabs ? undefined : false });
     const ws = new Workspace(index, opts);
     await opts.relay.attach(index, keyringFor(opts.keys, id), (e) => opts.onError?.(INDEX, e));
-    index.doc.loro.subscribe(() => void ws.refresh()); // a new or updated entry can move the window
+    index.doc.crdt.subscribe(() => void ws.refresh()); // a new or updated entry can move the window
     await ws.refresh();
     return ws;
   }
@@ -58,7 +58,7 @@ export class Workspace {
 
   /** Every document in the workspace, most recently updated first. */
   list(): WorkspaceEntry[] {
-    const docs = this.index.doc.loro.getMap("docs").toJSON() as Record<string, { title: string; updated: number }>;
+    const docs = this.index.doc.crdt.getMap("docs").toJSON() as Record<string, { title: string; updated: number }>;
     return Object.entries(docs)
       .map(([name, e]) => ({ name, title: e.title, updated: e.updated }))
       .sort((a, b) => b.updated - a.updated || (a.name < b.name ? -1 : 1));
@@ -76,7 +76,7 @@ export class Workspace {
 
   /** Add or update many index entries as one update (an import). Keep one batch under ~1 MiB. */
   touchAll(entries: { name: string; title?: string; updated?: number }[]): void {
-    const docs = this.index.doc.loro.getMap("docs");
+    const docs = this.index.doc.crdt.getMap("docs");
     for (const e of entries) {
       if (!e.name || e.name.startsWith("\u0000")) throw new Error("document names are non-empty and do not start with NUL");
       const prev = docs.get(e.name) as { title: string } | undefined;

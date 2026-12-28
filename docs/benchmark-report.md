@@ -80,6 +80,29 @@ Same setup as §5, timed from navigation start in a fresh browser context. Probe
 - **Gain:** the page no longer freezes while loading. Time to online improves by about 70 ms, which is within the noise of 2 runs each. The download is still bandwidth-bound.
 - **Tried, and gave no gain:** `wasm-opt -Oz` on the Loro WASM. Raw size fell by 0.25 % and the brotli size grew by 372 bytes, because Loro already ships it optimized.
 
+## 7. Our own Rust CRDT replaces Loro (protocol v0.9)
+
+The Loro WASM was about 95% of the demo's first-visit bytes, so we replaced it with our own CRDT in Rust (ADR-0010).
+
+| Demo production build (brotli) | Loro | rtse-crdt |
+|---|---:|---:|
+| CRDT WASM | 815 KB | 40.5 KB |
+| WASM + JS bundle | about 870 KB | 68 KB |
+
+**CRDT benchmark** (`node bench/crdt-baseline.mjs`, 20,000 single-character edits at random positions, results in `bench/results/baseline-2026-12-28.json`):
+
+| | Loro | rtse-crdt |
+|---|---:|---:|
+| Edits | 107 ms | 148 ms |
+| Load from snapshot | 4.7 ms | 28 ms |
+| Snapshot | 122,701 B | 204,190 B |
+| Reconnect delta | 9,907 B | 21,191 B |
+| Shallow snapshot | 40,490 B | 236,139 B |
+
+- **How we got there:** the first version stored each text in one flat array and replayed buffered changes in O(n²). It took 2,051 ms for the edits and 3,992 ms to load. Storing items in chunks of at most 128, and replaying in one sorted pass, brought these to 148 ms and 28 ms. The `rc2` encoding (peer and name tables, merged change chains) cut the snapshot from 487 KB to 204 KB.
+- **Cost:** updates and snapshots are about 2× Loro's size, and shallow snapshots about 6×. The shallow base keeps every item's origins, so an edit made before the root still merges exactly. Columnar encoding is the next lever.
+- **Correctness:** 111/111 SDK tests and 4/4 MCP tests pass, including the convergence property tests and the relay chaos test. A two-browser production build test against a local relay converged, and reloading restored the text from IndexedDB.
+
 ## What is not measured
 
 - Memory use. Heap figures in Node are too noisy without isolation.

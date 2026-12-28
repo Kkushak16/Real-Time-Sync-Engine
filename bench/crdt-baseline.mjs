@@ -4,6 +4,7 @@
 import * as Y from "yjs";
 import * as A from "@automerge/automerge";
 import { LoroDoc } from "loro-crdt";
+import { Doc as RtseDoc } from "../packages/sdk/dist/crdt.js"; // run `npm run build` in packages/sdk first
 import { writeFileSync, mkdirSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import assert from "node:assert/strict";
@@ -78,6 +79,18 @@ const adapters = {
     merge(d, bytes) { d.import(bytes); return d; },
     // GC baseline for phase 4: history trimmed to current frontier.
     shallow: (d) => d.export({ mode: "shallow-snapshot", frontiers: d.oplogFrontiers() }),
+  },
+  // Our own CRDT (crdt/, ADR-0010), through the SDK's JS wrapper.
+  rtse: {
+    create(id) { const d = new RtseDoc(); d.setPeerId(BigInt(id)); return d; },
+    apply(d, op) { const t = d.getText("t"); op.ch ? t.insert(op.ins, op.ch) : t.delete(op.del, 1); d.commit(); return d; },
+    text: (d) => d.getText("t").toString(),
+    snapshot: (d) => d.snapshot(),
+    load(bytes, id = 9) { const d = new RtseDoc(); d.setPeerId(BigInt(id)); d.import(bytes); return d; },
+    version: (d) => d.version(),
+    deltaSince: (d, v) => d.exportFrom(v),
+    merge(d, bytes) { d.import(bytes); return d; },
+    shallow: (d) => d.shallowSnapshot(d.version()),
   },
 };
 

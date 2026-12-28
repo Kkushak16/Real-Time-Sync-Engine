@@ -102,9 +102,9 @@ async function client(url: string, docId: string, extra: { lock?: string | false
   return { replica, relay, errors, statuses, dev, keys, proposals, presence };
 }
 
-const text = (r: Replica) => r.doc.loro.getText("t").toString();
+const text = (r: Replica) => r.doc.crdt.getText("t").toString();
 const type = (r: Replica, s: string) => {
-  const t = r.doc.loro.getText("t");
+  const t = r.doc.crdt.getText("t");
   t.insert(t.length, s);
   r.commit();
 };
@@ -271,7 +271,7 @@ describe.skipIf(!hasGo)("RelayConnection against the Go relay", () => {
     const doc = randomUUID();
     const marker = `SECRET-${randomUUID()}`;
     const plain = new CrdtDoc();
-    plain.loro.getText("t").insert(0, marker);
+    plain.crdt.getText("t").insert(0, marker);
     plain.commit();
     expect(Buffer.from(plain.exportSince()).includes(marker)).toBe(true); // unencrypted, the update would leak it
 
@@ -311,7 +311,7 @@ describe.skipIf(!hasGo)("RelayConnection against the Go relay", () => {
 });
 
 describe.skipIf(!hasGo)("fleet-aware compaction (spec §11)", () => {
-  const isShallow = (r: Replica) => r.doc.loro.isShallow();
+  const isShallow = (r: Replica) => r.doc.crdt.isShallow();
 
   /** b syncs and reports, then goes offline and edits; returns b's storage and identity to come back with. */
   const reported = (db: string, doc: string, pub: Uint8Array) => {
@@ -390,11 +390,11 @@ describe.skipIf(!hasGo)("agents on forks (spec §12, ADR-0005)", () => {
   /** An agent device: reads main, edits a fork, proposes it. Returns its fork replica. */
   async function agentEdits(url: string, doc: string, name: string, edit: (t: string) => string) {
     const agent = await client(url, doc, { dev: await device(["read", "fork"], root, "agent") });
-    await waitFor(() => agent.replica.doc.loro.getText("t").length > 0, "agent synced main");
+    await waitFor(() => agent.replica.doc.crdt.getText("t").length > 0, "agent synced main");
     const fork = await openFork(agent.replica, name, new MemoryStorage());
     const base = agent.replica.doc.version();
     await agent.relay.attach(fork, keyringFor(agent.keys, fork.docId));
-    const t = fork.doc.loro.getText("t");
+    const t = fork.doc.crdt.getText("t");
     t.update(edit(t.toString()));
     fork.commit();
     await waitFor(drained(fork), "fork edits on the relay");
@@ -481,7 +481,7 @@ describe.skipIf(!hasGo)("agents on forks (spec §12, ADR-0005)", () => {
 
     const late = await client(r.url, doc); // starts from the snapshot
     await waitFor(() => text(late.replica) === "base123456789", "late device synced");
-    expect(late.replica.doc.loro.isShallow()).toBe(true);
+    expect(late.replica.doc.crdt.isShallow()).toBe(true);
     await review(late, fork.docId, true);
     // Both inserted at position 4 concurrently; peer ids decide the order, so check both survived.
     expect(text(late.replica)).toMatch(/^base(123456789 \+agent| \+agent123456789)$/);
@@ -582,7 +582,7 @@ describe.skipIf(!hasGo)("chaos", () => {
     let away = await client(r.url, doc, flaky);
     let typed = 0;
     const edit = (c: { replica: Replica }) => {
-      const t = c.replica.doc.loro.getText("t");
+      const t = c.replica.doc.crdt.getText("t");
       t.insert(Math.floor(rand() * (t.length + 1)), "abcdefghij"[Math.floor(rand() * 10)]);
       c.replica.commit();
       typed++;
@@ -608,11 +608,19 @@ describe.skipIf(!hasGo)("chaos", () => {
     }
 
     const all = [...clients, away];
-    await waitFor(async () => {
-      for (const c of all) if (!(await drained(c.replica)())) return false;
-      const t = text(all[0].replica);
-      return t.length === typed && all.every((c) => text(c.replica) === t);
-    }, `all ${all.length} replicas converge on ${typed} chars`, 30_000);
+    try {
+      await waitFor(async () => {
+        for (const c of all) if (!(await drained(c.replica)())) return false;
+        const t = text(all[0].replica);
+        return t.length === typed && all.every((c) => text(c.replica) === t);
+      }, `all ${all.length} replicas converge on ${typed} chars`, 30_000);
+    } catch (e) {
+      // Say which replica is stuck and how, so a failure under load can be diagnosed from the log.
+      const state = await Promise.all(all.map(async (c, i) =>
+        `#${i}: status=${c.relay.status} chars=${text(c.replica).length} pending=${(await c.replica.pending()).length} ` +
+        `statuses=${c.statuses.slice(-6).join(">")} errors=${c.errors.map(String).join("; ") || "none"}`));
+      throw new Error(`${(e as Error).message}\n${state.join("\n")}`);
+    }
     const late = await client(r.url, doc); // a new device after all of it
     await waitFor(() => text(late.replica) === text(all[0].replica), "new device catches up", 15_000);
     expect(audit(r.db)).toMatch(/1 documents verified/);

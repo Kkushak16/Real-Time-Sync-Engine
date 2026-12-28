@@ -13,13 +13,13 @@ const edit = fc.oneof(
 type Edit = typeof edit extends fc.Arbitrary<infer T> ? T : never;
 
 function apply(d: CrdtDoc, e: Edit) {
-  const text = d.loro.getText("t");
-  const list = d.loro.getList("l");
+  const text = d.crdt.getText("t");
+  const list = d.crdt.getList("l");
   const pos = (len: number, at: number) => Math.min(len, Math.floor(at * (len + 1)));
   switch (e.k) {
     case "ins": text.insert(pos(text.length, e.at), e.s); break;
     case "del": if (text.length) { const p = Math.min(text.length - 1, pos(text.length, e.at)); text.delete(p, Math.min(e.n, text.length - p)); } break;
-    case "set": d.loro.getMap("m").set(e.key, e.v); break;
+    case "set": d.crdt.getMap("m").set(e.key, e.v); break;
     case "push": list.push(e.v); break;
     case "pop": if (list.length) list.delete(Math.min(list.length - 1, pos(list.length, e.at)), 1); break;
   }
@@ -40,7 +40,7 @@ const state = (d: CrdtDoc) =>
 function replicas(n: number) {
   return Array.from({ length: n }, (_, i) => {
     const d = new CrdtDoc();
-    d.loro.setPeerId(BigInt(i + 1)); // deterministic, so fast-check can replay and shrink
+    d.crdt.setPeerId(BigInt(i + 1)); // deterministic, so fast-check can replay and shrink
     return d;
   });
 }
@@ -109,24 +109,24 @@ describe("convergence (property)", () => {
 describe("CrdtDoc", () => {
   it("fork is independent until merged", () => {
     const main = new CrdtDoc();
-    main.loro.getText("t").insert(0, "hello");
+    main.crdt.getText("t").insert(0, "hello");
     main.commit();
     const base = main.version();
     const fork = main.fork();
-    fork.loro.getText("t").insert(5, " world");
+    fork.crdt.getText("t").insert(5, " world");
     fork.commit();
-    expect(main.loro.getText("t").toString()).toBe("hello");
+    expect(main.crdt.getText("t").toString()).toBe("hello");
     main.import(fork.exportSince(base));
-    expect(main.loro.getText("t").toString()).toBe("hello world");
+    expect(main.crdt.getText("t").toString()).toBe("hello world");
   });
 
   it("exportSince sends only what is missing", () => {
     const a = new CrdtDoc();
-    a.loro.getText("t").insert(0, "x".repeat(2000));
+    a.crdt.getText("t").insert(0, "x".repeat(2000));
     a.commit();
     const b = new CrdtDoc();
     b.import(a.exportSince());
-    a.loro.getText("t").insert(0, "y");
+    a.crdt.getText("t").insert(0, "y");
     a.commit();
     expect(a.exportSince(b.version()).byteLength).toBeLessThan(a.exportSince().byteLength / 10);
   });

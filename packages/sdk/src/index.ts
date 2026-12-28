@@ -1,7 +1,8 @@
 export { CrdtDoc } from "./doc.js";
+export { Doc, Text, List, CMap, type DocEvent } from "./crdt.js";
 export { Replica, type ReplicaOptions, type ChannelLike } from "./replica.js";
 export { RelayConnection, RelayError, type Proposal, type RelayOptions, type RelayStatus } from "./relay.js";
-export { forkId, mainDoc, openFork, previewMerge, FORK_SEP, type MergePreview } from "./agents.js";
+export { forkId, mainDoc, openFork, previewMerge, FORK_SEP, type MergePreview, type TextDiff } from "./agents.js";
 export {
   Keyring, MissingKeyError, generateBoxKey, boxKeyFromSeed, sealKeyring, openKeyring, verifyEnvelope, keyringFor,
   docTag, type ProposalInfo,
