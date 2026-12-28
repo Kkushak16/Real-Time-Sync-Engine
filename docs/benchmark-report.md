@@ -66,6 +66,20 @@ The live demo (https://rtse-demo.fly.dev, Fly region `sin`), measured from India
 - **Tried, and gave no gain:** preloading the WASM in parallel with the JS. The link is bandwidth-bound, so the JS just finishes later (1530 / 1457 ms against a 1465 ms median to online). Reverted.
 - **Cold first visit, whole page:** about 1.45 s to online, of which ~450 ms is the WASM download.
 
+## 6. Public demo cold load: asynchronous WASM
+
+Same setup as §5, timed from navigation start in a fresh browser context. Probe: `bench/demo-load.js`. The first run after a deploy or an idle period is dropped, because it includes the Fly machine starting.
+
+| Measure | Before (sync XHR) | After (async) |
+|---|---:|---:|
+| Longest main-thread task | 534 / 535 ms | **0** (no task over 50 ms) |
+| WASM downloaded until the token request starts | 61 / 70 ms | 42 / 40 ms |
+| Status turns online | 1448 / 1497 ms | 1380 / 1424 ms |
+
+- **What changed:** Vite resolved `loro-crdt` to its `browser` build, which downloads and compiles the 2.5 MB WASM with a synchronous XHR and freezes the page for half a second. The demo now aliases it to the `bundler` build, which `vite-plugin-wasm` loads with `instantiateStreaming`.
+- **Gain:** the page no longer freezes while loading. Time to online improves by about 70 ms, which is within the noise of 2 runs each. The download is still bandwidth-bound.
+- **Tried, and gave no gain:** `wasm-opt -Oz` on the Loro WASM. Raw size fell by 0.25 % and the brotli size grew by 372 bytes, because Loro already ships it optimized.
+
 ## What is not measured
 
 - Memory use. Heap figures in Node are too noisy without isolation.
