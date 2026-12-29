@@ -36,7 +36,8 @@ import { Keyring, RelayConnection, generateDeviceKey, publicKeyBytes } from "@rt
 const key = await generateDeviceKey();           // persist it (IndexedDB holds CryptoKeys)
 const relay = new RelayConnection({
   url: "wss://relay.example.com",
-  token,                                         // minted by your backend with the root key
+  token,                                         // minted by your backend with the root key; a promise also works
+  socket: takePreconnected("wss://relay.example.com"), // optional, see below
   deviceKey: key.privateKey,
   devicePublicKey: await publicKeyBytes(key.publicKey),
   onStatus: (s) => console.log(s),               // waiting-for-leader | connecting | online | offline | unauthorized
@@ -49,6 +50,8 @@ relay.start();
 ```
 
 Updates and presence are encrypted end to end (XChaCha20-Poly1305) and every envelope is signed (Ed25519). For each entry the relay sends, the client checks the hash chain, the author's signature, that the author's `prev_pos`/`prev_hash` is part of its own history (fork detection), and the decryption. A relay that tampers with, skips, rewinds or forks history stops syncing for that doc, and your local data stays untouched. Only one tab per device connects (Web Locks); the others get updates through that tab.
+
+To open the socket while the page and the CRDT WASM still load, call `preconnect(url)` from `@rtse/sdk/preconnect` in a script that runs first. That module imports nothing else. Then pass `takePreconnected(url)` as `socket`. On the public demo this cut time to online by about 290 ms (benchmark report §9).
 
 ### Compaction
 
