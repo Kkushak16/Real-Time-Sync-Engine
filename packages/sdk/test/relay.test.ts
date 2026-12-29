@@ -252,6 +252,27 @@ describe.skipIf(!hasGo)("RelayConnection against the Go relay", () => {
     expect(seen[0]).toBe(`${toHex(a.dev.pub).slice(0, 8)}:cursor@3`);
   });
 
+  it("a token still being fetched: the socket opens first and HELLO waits for it", async () => {
+    const r = await startRelay();
+    const doc = randomUUID();
+    const a = await client(r.url, doc);
+    type(a.replica, "hi");
+    await waitFor(drained(a.replica), "a's edit on the relay");
+    const dev = await device();
+    let opened = false, release!: () => void;
+    const token = new Promise<Uint8Array>((res) => (release = () => res(dev.token)));
+    const replica = await Replica.open({ docId: doc, storage: new MemoryStorage(), channel: false });
+    const b = new RelayConnection({
+      url: r.url, token, deviceKey: dev.key.privateKey, devicePublicKey: dev.pub, lock: false,
+      onStatus: (s) => { if (s === "connecting") setTimeout(() => { opened = true; release(); }, 300); },
+    });
+    await b.attach(replica, ringFor(doc));
+    b.start();
+    cleanups.push(async () => { await b.close(); await replica.close(); });
+    await waitFor(() => text(replica) === "hi", "b syncs once its token arrives");
+    expect(opened).toBe(true);
+  });
+
   it("only one connection per device holds the relay lock (leader tab)", async () => {
     const r = await startRelay();
     const doc = randomUUID();

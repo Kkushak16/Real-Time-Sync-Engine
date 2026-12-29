@@ -42,7 +42,8 @@ export interface Proposal extends ProposalInfo {
 
 export interface RelayOptions {
   url: string;
-  token: Uint8Array;
+  /** A promise lets the socket open while the token is still being fetched; HELLO waits for it. */
+  token: Uint8Array | Promise<Uint8Array>;
   /** This device's Ed25519 key: the private half signs the challenge. */
   deviceKey: CryptoKey;
   devicePublicKey: Uint8Array;
@@ -195,7 +196,15 @@ export class RelayConnection {
     const ws = new WebSocket(this.opts.url);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
-    ws.onopen = () => this.send(T.Hello, { token: this.opts.token });
+    // Through the frame queue, so HELLO goes out before the answer to the CHALLENGE that follows open.
+    ws.onopen = () => {
+      this.queue = this.queue
+        .then(async () => {
+          const token = await this.opts.token;
+          if (gen === this.gen) this.send(T.Hello, { token });
+        })
+        .catch((err) => { this.report(err); ws.close(); });
+    };
     ws.onmessage = (e) => {
       const frame = new Uint8Array(e.data as ArrayBuffer);
       // Handle frames strictly in order: the chain is verified entry by entry.

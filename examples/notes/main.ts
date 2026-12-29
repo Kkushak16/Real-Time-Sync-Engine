@@ -32,9 +32,11 @@ const fromHexStr = (h: string) => Uint8Array.from(h.match(/../g)!, (x) => parseI
 const storage = await IndexedDbStorage.open(`rtse-demo-v2-${name}`);
 const device = await loadDeviceKey(name);
 const pub = await publicKeyBytes(device.publicKey);
+// Not awaited: the relay connection opens its socket meanwhile and sends HELLO once the token is here.
 const token = rootSeed
-  ? await mintToken(await keyFromSeed(fromHexStr(rootSeed)), { sub: pub, kind: "human", docs: [`${wsId}/*`], can: ["read", "write:main"], exp: Math.floor(Date.now() / 1000) + 3600 })
-  : await fetchToken();
+  ? mintToken(await keyFromSeed(fromHexStr(rootSeed)), { sub: pub, kind: "human", docs: [`${wsId}/*`], can: ["read", "write:main"], exp: Math.floor(Date.now() / 1000) + 3600 })
+  : fetchToken();
+token.catch(() => {}); // fetchToken shows the failure; the relay connection reports it too
 
 async function fetchToken(): Promise<Uint8Array> {
   const res = await fetch("/demo/token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sub: hex(pub), ws: wsId }) });
