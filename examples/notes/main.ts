@@ -28,7 +28,8 @@ if (!docKey) throw new Error("open the URL printed by `npm run demo`");
 const fromHexStr = (h: string) => Uint8Array.from(h.match(/../g)!, (x) => parseInt(x, 16));
 
 // Each name is its own "device": its own storage, key and leader lock. Tabs with the same name share them.
-const storage = await IndexedDbStorage.open(`rtse-demo-${name}`);
+// v2: rtse-crdt data (ADR-0010). v1 stores hold Loro bytes this build cannot read.
+const storage = await IndexedDbStorage.open(`rtse-demo-v2-${name}`);
 const device = await loadDeviceKey(name);
 const pub = await publicKeyBytes(device.publicKey);
 const token = rootSeed
