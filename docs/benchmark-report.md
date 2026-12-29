@@ -105,6 +105,21 @@ Live on https://rtse-demo.fly.dev (2026-12-29, brotli bytes on the wire for a fi
 - **Cost:** updates and snapshots are about 2× Loro's size, and shallow snapshots about 6×. The shallow base keeps every item's origins, so an edit made before the root still merges exactly. Columnar encoding is the next lever.
 - **Correctness:** 111/111 SDK tests and 4/4 MCP tests pass, including the convergence property tests and the relay chaos test. A two-browser production build test against a local relay converged, and reloading restored the text from IndexedDB.
 
+## 8. Live connect time with rtse-crdt: socket in parallel with the token
+
+The live demo after the rtse-crdt deploy, 3 cold runs each in a fresh browser context, probe in `bench/demo-load.js` plus a WebSocket timer. "Connect phase" runs from the token request starting to the status turning online, which removes the page-load noise.
+
+| Measure | Before (`d77cf87`..`1d04aed`) | After (`44827fb`) |
+|---|---:|---:|
+| Connect phase | 657 / 478 / 521 ms (median 521) | 381 / 376 / 457 ms (**median 381**) |
+| Status turns online | 1408 / 1278 / 1250 ms | 1312 / 1187 / 1376 ms |
+| WebSocket open after creation | 268–280 ms | 260–305 ms |
+
+- **Found:** the CRDT WASM now loads in about 134 ms (it was about 450 ms with Loro), yet time to online stayed near 1.3 s. The WebSocket handshake (TCP, TLS and upgrade, about 270 ms) waited for the token request (about 100 ms), which only HELLO needs.
+- **What changed:** `RelayOptions.token` may be a promise. The socket opens at once, and HELLO waits for the token in the frame queue, so it still goes before the answer to the CHALLENGE.
+- **Gain:** the connect phase is 140 ms faster at the median. Time to online did not change measurably, because the page load before it varies by about 170 ms (the WASM finished between 685 and 852 ms).
+- **Tried, and kept out:** the `cbor-x/index-no-eval` build, to silence the console's CSP issue about `eval`. cbor-x only probes `new Function`, the CSP blocks the probe, and it falls back to its plain decoder, so the issue is harmless. That build is CommonJS and can't be tree-shaken: +3.4 KB gzip of JS (32.06 → 35.49 KB). Reverted.
+
 ## What is not measured
 
 - Memory use. Heap figures in Node are too noisy without isolation.
