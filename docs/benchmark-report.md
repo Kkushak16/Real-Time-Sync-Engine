@@ -135,6 +135,21 @@ Same probe and conditions as §8, 3 cold runs.
 - **Gain:** median time to online fell by 293 ms (22%). The slowest new run is faster than the fastest old one. The socket is now open before the token arrives, so the token request (about 100 ms, then one round trip for HELLO) is the critical path.
 - **Cost:** 0.3 KB gzip of JS. A tab that does not win the leader lock holds an idle socket until the relay's 10 s handshake timeout closes it.
 
+## 10. Live: the token request starts before the CRDT WASM loads
+
+Same probe and conditions as §8 and §9, 3 cold runs.
+
+| Measure | Socket first (`66a4374`) | Socket and token first (`0f3fede`) |
+|---|---:|---:|
+| Status turns online | 1019 / 1039 / 964 ms (median 1019) | **945 / 951 / 879 ms (median 945)** |
+| Token request | 777–1047 ms, after the WASM | 553–742 ms, alongside the WASM (527–741 ms) |
+| WebSocket open | 836–924 ms | 794–857 ms |
+
+- **What changed:** `examples/notes/boot.ts`, imported first by `main.ts`, reads the URL fragment, loads the device key from IndexedDB, opens the socket and starts the token request. It imports nothing that waits on the WASM, so all of this runs before the SDK's top-level await.
+- **Gain:** median time to online fell by 74 ms. The two ranges don't overlap. Since v0.7's first live measurement (1.45 s), first-visit time to online has fallen by about 0.5 s.
+- **Now the critical path:** the WebSocket handshake (about 270 ms from the first line of JS), then one round trip for HELLO. The token now returns before the socket opens.
+- **Cost:** 0.1 KB gzip of JS.
+
 ## What is not measured
 
 - Memory use. Heap figures in Node are too noisy without isolation.
