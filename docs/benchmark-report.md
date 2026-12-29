@@ -120,6 +120,21 @@ The live demo after the rtse-crdt deploy, 3 cold runs each in a fresh browser co
 - **Gain:** the connect phase is 140 ms faster at the median. Time to online did not change measurably, because the page load before it varies by about 170 ms (the WASM finished between 685 and 852 ms).
 - **Tried, and kept out:** the `cbor-x/index-no-eval` build, to silence the console's CSP issue about `eval`. cbor-x only probes `new Function`, the CSP blocks the probe, and it falls back to its plain decoder, so the issue is harmless. That build is CommonJS and can't be tree-shaken: +3.4 KB gzip of JS (32.06 → 35.49 KB). Reverted.
 
+## 9. Live: the relay socket opens before the CRDT WASM loads
+
+Same probe and conditions as §8, 3 cold runs.
+
+| Measure | Socket after the token (`44827fb`) | Socket before the WASM (`66a4374`) |
+|---|---:|---:|
+| Status turns online | 1312 / 1187 / 1376 ms (median 1312) | **1019 / 1039 / 964 ms (median 1019)** |
+| WebSocket created | 840–959 ms | 559–579 ms (with the WASM request) |
+| WebSocket open | 1101–1259 ms | 836–924 ms |
+| Sockets per page | 1 | 1 |
+
+- **What changed:** the SDK loads its WASM with a top-level await, so no demo code ran before it finished. A new import-free module, `preconnect.ts`, runs first in the bundle and opens the socket. It buffers early frames, and `RelayOptions.socket` adopts the socket, replaying the buffered CHALLENGE behind HELLO.
+- **Gain:** median time to online fell by 293 ms (22%). The slowest new run is faster than the fastest old one. The socket is now open before the token arrives, so the token request (about 100 ms, then one round trip for HELLO) is the critical path.
+- **Cost:** 0.3 KB gzip of JS. A tab that does not win the leader lock holds an idle socket until the relay's 10 s handshake timeout closes it.
+
 ## What is not measured
 
 - Memory use. Heap figures in Node are too noisy without isolation.
