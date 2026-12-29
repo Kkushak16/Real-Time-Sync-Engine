@@ -51,7 +51,7 @@ The left column is **metadata leakage**. It is the cost of routing, compaction a
 | T12 | Lost keys | Any member can re-seal the keyring for a new device. A **recovery key** (32-byte secret the user writes down) can open a sealed backup stored anywhere (ADR-0008). | **Data loss if every key holder and every recovery secret is lost** |
 | T13 | Presence replay | None: presence is ephemeral and unsigned (authenticated by the AEAD only) | A relay can resend old cursors |
 | T14 | Seq reused by a buggy client | Synthetic nonces: different plaintexts never share a nonce. The relay rejects a reused seq with different content (`4409`). | — |
-| T15 | Relay forces eviction | A relay can leave a device's report out of `COMPACT_REQ`, or replace the snapshot with an older valid one. The device then halts with `evicted` and keeps its local data; nothing is merged wrongly. | Availability only. A relay can already refuse service. Rebasing evicted edits (deferred) would remove the cost. |
+| T15 | Relay forces eviction | A relay can leave a device's report out of `COMPACT_REQ`, or replace the snapshot with an older valid one. Since v0.9 the device rebuilds on the snapshot and its edits still merge; the older-snapshot case is still refused by the client's checks (§11). Nothing is merged wrongly. | Availability only. A relay can already refuse service. |
 | T16 | Snapshot shared across tabs | The leader tab imports the snapshot. If its document was empty, it forwards the shallow snapshot itself, which another tab's non-empty document cannot import. | **Untested edge case.** A follower tab may miss the snapshot until it reloads. No data is lost, and a reload fixes it. |
 | T17 | An AI agent changes a document without review | The relay refuses `write:main` to `kind: "agent"` tokens, even with `admin` (tested). Agents write only to forks; a human merges with their own signed update. | The agent's host holds the document key, so it can **read** everything and could leak it. That is the explicit trust decision of giving an agent access (ADR-0005). |
 | T18 | Relay lies about a proposal's verdict | `state` and `by` are relay-asserted and only advisory. What the document contains is decided by signed log entries: a fake "accepted" merges nothing, and a merge is always signed by the human who made it. | A relay can hide a proposal from reviewers, or show a wrong verdict to the agent. Availability and UX only. |
@@ -70,6 +70,7 @@ The left column is **metadata leakage**. It is the cost of routing, compaction a
 ## Changelog
 
 - **v0.8 (2026-12-28):** the relay sends its challenge before `HELLO`. No change to what an attacker can do: the nonce is random, the token is still checked before the signature, and frames sent after `HELLO_ACK` are read only once the signature passes.
+- **v0.9 (2026-12-29):** T15: a device left out of the root rebuilds on the snapshot instead of halting, so forced eviction no longer costs its edits.
 - **v0.7 (2026-12-25):** phase 7. T15 note: before v0.7, a relay crash could evict an honest, online device (found by the chaos test, fixed in protocol v0.7).
 
 - **v0.6 (2026-12-24):** phase 6. T20–T22 added for partial sync.

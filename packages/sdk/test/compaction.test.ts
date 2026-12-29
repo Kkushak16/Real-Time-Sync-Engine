@@ -71,7 +71,7 @@ describe("shallow snapshots at the fleet's frontier", () => {
     expect(text(a)).toBe(text(c));
   });
 
-  it("ignoring it (evicted) would break the merge, so the replica is told instead", () => {
+  it("a replica left out of the root is rebuilt on the snapshot and its queue still merges", () => {
     const { a, b, bQueue } = fleet();
     const snap = a.shallowSnapshot(a.safeVersion([]))!; // b left out of the frontier
     // The trade-off: b's old version held history back; without it the snapshot is smaller
@@ -80,11 +80,12 @@ describe("shallow snapshots at the fleet's frontier", () => {
     expect(snap.length).toBeLessThan(held.length);
     const c = new CrdtDoc();
     c.import(c.updateFromSnapshot(snap)!);
-    expect(b.updateFromSnapshot(snap)).toBeNull(); // b learns it was evicted
-    // The base keeps every item with its origins, so even edits made before the root still merge
-    // identically on a shallow replica (Loro could not place them; the protocol stays conservative).
+    // The base keeps every item with its origins, so b's edits made before the root are replayed
+    // on it, and its queued updates merge on shallow replicas too (Loro could do neither).
+    b.import(b.updateFromSnapshot(snap)!);
     for (const u of bQueue) { c.import(u); a.import(u); }
     expect(text(c)).toBe(text(a));
+    expect(text(b)).toBe(text(a));
   });
 
   it("a replica ahead of the snapshot in its own unsent edits still catches up", () => {

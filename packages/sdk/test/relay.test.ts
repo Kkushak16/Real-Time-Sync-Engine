@@ -366,7 +366,7 @@ describe.skipIf(!hasGo)("fleet-aware compaction (spec §11)", () => {
     expect(a.errors).toEqual([]);
   });
 
-  it("a device offline longer than max-offline is evicted: it stops, keeping its local edits", async () => {
+  it("a device offline longer than max-offline rejoins: its edits are replayed on the snapshot", async () => {
     const r = await startRelay({ args: ["-compact-every", "5", "-max-offline", "1s"] });
     const doc = randomUUID();
     const a = await client(r.url, doc);
@@ -378,9 +378,8 @@ describe.skipIf(!hasGo)("fleet-aware compaction (spec §11)", () => {
     await waitFor(async () => (await drained(a.replica)()) && compacted(r.db) > 0, "compaction without b");
 
     const back = await client(r.url, doc, b);
-    await waitFor(() => back.errors.some((e) => (e as RelayError).kind === "evicted"), "evicted");
-    expect(text(back.replica)).toContain("[b offline]"); // nothing lost locally
-    expect(text(a.replica)).not.toContain("[b offline]"); // and nothing unmergeable was sent
+    await waitFor(() => text(back.replica) === text(a.replica) && text(a.replica).includes("[b offline]"), "b's edits merge");
+    expect(back.errors.filter((e) => e instanceof RelayError)).toEqual([]);
   });
 });
 

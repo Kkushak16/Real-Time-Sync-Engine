@@ -45,7 +45,7 @@ All 111 SDK tests and 4 MCP tests pass, including convergence property tests, th
 ## Consequences
 
 - (+) The demo's first visit downloads about 13× fewer bytes.
-- (+) A shallow replica still merges an edit made before the root exactly as a full-history replica does, because the base keeps every item's origins. Loro could not place such an edit. The protocol stays conservative and still evicts these devices (§11).
+- (+) A shallow replica still merges an edit made before the root exactly as a full-history replica does, because the base keeps every item's origins. Loro could not place such an edit. So a device left out of the root, or one that edited offline before its first sync, rebuilds on the snapshot and its queued edits still merge, instead of halting as `evicted` (spec §11).
 - (−) Edits are about the same speed as Loro, and snapshot load is 3–6× slower; both stay under a tenth of a second on this workload. Updates and snapshots are about 2× larger. Shallow snapshots are about 6× larger: the base keeps tombstones and origins, and Loro's columnar encoding is denser.
 - (−) Documents written with Loro cannot be read. The format change is protocol v0.9.
 - (−) It is our code to maintain. Rich text, trees, `checkout` and minimal multi-hunk diffs are not implemented. `Text.update` replaces the text with one splice (it keeps the common prefix and suffix).

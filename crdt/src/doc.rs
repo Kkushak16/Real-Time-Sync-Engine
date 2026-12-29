@@ -244,7 +244,25 @@ impl Doc {
             if self.vv.is_empty() && self.pending.is_empty() {
                 self.load_base(base);
             } else if !blob.root.iter().all(|(&p, &n)| self.vv.get(&p).copied().unwrap_or(0) >= n) {
-                return Err(DecodeError); // a snapshot whose base we can't place: we are older than its root
+                // We lack part of the root (say, edits made offline before a first sync): rebuild on the
+                // base and replay what we have beyond it. The base keeps every item and origin, so this
+                // places them unless our own root is newer, or a change depends on history that is gone.
+                if !self.root.iter().all(|(&p, &n)| blob.root.get(&p).copied().unwrap_or(0) >= n) {
+                    return Err(DecodeError);
+                }
+                let mut d = Doc::new(self.peer);
+                d.load_base(base);
+                d.next_lamport = d.next_lamport.max(self.next_lamport);
+                d.pending = self.changes_since(&blob.root);
+                d.pending.extend(self.pending.iter().cloned());
+                d.pending.extend(blob.changes);
+                d.drain();
+                if !self.vv.iter().all(|(&p, &n)| d.vv.get(&p).copied().unwrap_or(0) >= n) {
+                    return Err(DecodeError); // all or nothing: never drop an op we have (its counter would be reused)
+                }
+                d.staged = std::mem::take(&mut self.staged);
+                *self = d;
+                return Ok(());
             }
         }
         self.pending.extend(blob.changes);

@@ -102,14 +102,21 @@ export class CrdtDoc {
 
   /**
    * What this replica must import to catch up from a shallow snapshot: the snapshot itself if
-   * this doc is empty, otherwise the updates it is missing. Null if it is older than the
-   * snapshot's root (evicted: the history it would need is gone).
+   * this doc is empty or lacks part of its root (its edits are then replayed on the snapshot's
+   * base), otherwise the updates it is missing. Null if it cannot be rebuilt on the snapshot.
    */
   updateFromSnapshot(snapshot: Uint8Array): Uint8Array | null {
     if (this.isEmpty()) return snapshot;
     const tmp = new Doc();
     tmp.import(snapshot);
-    if (!CrdtDoc.covers(this.version(), tmp.shallowRoot())) return null;
+    if (!CrdtDoc.covers(this.version(), tmp.shallowRoot())) {
+      try {
+        this.crdt.fork().import(snapshot); // trial run: the rebuild is all or nothing
+        return snapshot;
+      } catch {
+        return null;
+      }
+    }
     try {
       return tmp.exportFrom(this.version());
     } catch {

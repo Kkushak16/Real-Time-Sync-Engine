@@ -180,7 +180,7 @@ The relay cannot read documents, so a client builds the compacted state and the 
 - **Safe version.** A client's safe version is the oldest version it may still need to merge: the minimum of its document version and the start version of every queued, unacknowledged update. It only grows. A commit counts as queued from the moment it is made, even if writing it to local storage hasn't finished.
 - **REPORT.** A client sends `REPORT {doc, vv}` with its safe version after **every** `SYNC` catch-up (before any `UPDATE`), including on reconnect, and whenever that version changes, at most once a second. A report sent just before the relay crashed may be lost, so a client never skips the report after a catch-up. The relay stores `(doc, device, vv, seen)`. On `SUBSCRIBE` it also stores an **empty report** for a device it has none for. An empty report means "may hold edits on any history". The relay sends no `COMPACT_REQ` while a report within `max-offline` is empty. A report needs a subscription (`4403`) and fits in 4 KiB (`4413`).
 - **Trigger.** The relay asks for compaction when `head − upto ≥ compact-every` (default 1,000) or, when `compact-age` is set, when the oldest unpruned entry is older than that. Only one request per document is outstanding; it expires after 1 minute.
-- **COMPACT_REQ.** The relay sends `{doc, id, reports}` to one subscribed `write:main` client. `reports` lists every device seen within `max-offline` (default 30 days). Devices silent for longer are left out: they are **evicted**.
+- **COMPACT_REQ.** The relay sends `{doc, id, reports}` to one subscribed `write:main` client. `reports` lists every device seen within `max-offline` (default 30 days). Devices silent for longer are left out of the root.
 - **The compactor** takes the minimum of its own fresh safe version and the other reports: that is the root. It builds a shallow snapshot rooted there (the state at the root plus every later change), so every listed device can still merge its queue. It answers `COMPACT_PUT {doc, id, snap}` with `upto` = its cursor `pos`. If there is nothing to cut, or on any error, it **declines** with an empty `snap`.
 - **Snapshot record:**
   ```
@@ -192,7 +192,7 @@ The relay cannot read documents, so a client builds the compacted state and the 
 - **Pruning.** The relay stores the record and empties the envelope bytes of every entry at `pos ≤ upto`. It keeps each entry's `pos`, `hash`, `device`, `seq` and a hash of `ct`. So the chain still audits and retransmits are still recognised (§6).
 - **Sync after compaction.** The first `SYNC` frame carries `root`. A client whose cursor is below `upto` (including a new one) also gets `snap`, and entries continue from `upto + 1`.
 - **Client checks** on a snapshot: the signature and sizes (`signature`), a known epoch (`key`), decryption (`crypto`), `upto` above the cursor (`chain`). A client that has history also checks that the snapshot covers its safe version; otherwise the snapshot drops edits it saw (**snapshot**, threat model T10). A non-empty document imports only the updates the snapshot holds beyond its own version.
-- **Eviction.** If a client's safe version does not cover `root`, its queued edits depend on history that no longer exists. It stops the document with kind **evicted** and keeps its local data. v0.4 does not rebase the edits.
+- **Rejoining past the root.** If a client's version does not cover `root` (it was left out, or it edited offline before its first sync), it rebuilds its document on the snapshot's base and replays its own changes. The base keeps every item with its origins, so its queued edits still merge everywhere (since v0.9). It halts with kind **evicted**, keeping its local data, only if that rebuild fails: its own shallow root is not inside `root`.
 
 ## 12. Agents, forks and proposals
 
@@ -221,6 +221,7 @@ A workspace is many documents that share one key ring, plus an encrypted index o
 - **v0.9 (2026-12-29):**
   1. Payloads are rtse-crdt updates and snapshots (format `rc2`, ADR-0010), not Loro. The relay does not change, because it never reads them. Documents written by v0.8 clients cannot be read.
   2. A `SUBSCRIBE` from a device that the outstanding `COMPACT_REQ` did not list voids that request, the same as such a device's `REPORT` does (§11). Before this, a device that subscribed while a request was pending could be compacted past and evicted. The chaos test found this under load.
+  3. A client whose version does not cover a snapshot's root rebuilds on it instead of halting with `evicted` (§11). This covers a device that edited offline before its first sync and joins a compacted document, which the chaos test also found, and a device offline longer than `max-offline`.
 
 - **v0.8 (2026-12-28):** two fewer round trips when connecting (§3).
   1. The relay sends `CHALLENGE` on connect instead of after `HELLO`. A v0.7 client still works: it sends `HELLO` on open and answers the challenge.
@@ -280,7 +281,7 @@ A workspace is many documents that share one key ring, plus an encrypted index o
 ## Open questions
 
 - Should `vv` in the envelope be sent only every N updates, to reduce metadata leakage? Kept in v0.4: `REPORT` already reveals versions to the relay.
-- Rebase evicted edits onto the snapshot instead of halting?
+- ~~Rebase evicted edits onto the snapshot instead of halting?~~ Done in v0.9 (§11).
 - Should a merge envelope name the proposal it accepts, so the audit log links them?
 - Partial merges (cherry-picking parts of a fork)?
 - Should the relay store sealed keyrings (a key directory), so invites need no side channel?

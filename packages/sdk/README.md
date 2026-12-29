@@ -55,7 +55,7 @@ Updates and presence are encrypted end to end (XChaCha20-Poly1305) and every env
 Nothing to call: the connection reports the oldest version this device still needs, and builds a signed, encrypted shallow snapshot when the relay asks. A new device starts from that snapshot instead of the whole history. Two error kinds come from it:
 
 - `snapshot`: the relay served a snapshot that drops edits this device already saw. Syncing stops for the doc.
-- `evicted`: this device was offline longer than the relay's `-max-offline`, and its queued edits depend on history that was compacted away. Syncing stops; the local edits stay in the replica. Copy them out (for example `doc.crdt.toJSON()`) and re-apply them to a fresh replica.
+- `evicted`: this device could not be rebuilt on a compacted snapshot, because its own history is cut at a point the snapshot lacks. This is rare: a device that was offline longer than the relay's `-max-offline` normally rejoins, and its queued edits merge. Syncing stops; the local edits stay in the replica. Copy them out (for example `doc.crdt.toJSON()`) and re-apply them to a fresh replica.
 
 ### Agents and proposals
 

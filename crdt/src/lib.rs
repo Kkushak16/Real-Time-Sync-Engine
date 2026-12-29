@@ -417,6 +417,32 @@ mod tests {
     }
 
     #[test]
+    fn offline_edits_join_a_compacted_doc() {
+        let mut a = Doc::new(1);
+        ins(&mut a, 0, "hello");
+        a.commit();
+        let snap = a.shallow_snapshot(&a.vv.clone()).unwrap();
+        let mut fresh = Doc::new(2); // edited offline before its first sync, so it lacks the root
+        ins(&mut fresh, 0, "xy");
+        let mine = fresh.commit().unwrap();
+        fresh.import(&snap).unwrap();
+        a.import(&mine).unwrap();
+        assert_eq!(text(&fresh), text(&a));
+        assert_eq!(text(&fresh).len(), 7);
+        ins(&mut fresh, 0, "z"); // counters continue after the rebuild
+        a.import(&fresh.commit().unwrap()).unwrap();
+        assert_eq!(text(&fresh), text(&a));
+        // A doc whose own history is cut at a root the snapshot lacks can't be rebuilt: refused, untouched.
+        let mut b = Doc::new(4);
+        ins(&mut b, 0, "q");
+        b.commit();
+        let mut other = Doc::new(3);
+        other.import(&b.shallow_snapshot(&b.vv.clone()).unwrap()).unwrap();
+        assert!(other.import(&snap).is_err());
+        assert_eq!(text(&other), "q");
+    }
+
+    #[test]
     fn update_start_is_the_version_before_the_change() {
         let mut a = Doc::new(1);
         ins(&mut a, 0, "ab");
