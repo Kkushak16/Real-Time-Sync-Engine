@@ -5,6 +5,7 @@ import {
   sealPresence, sealProposal, sealSnapshot, verifyEnvelope, type ProposalInfo,
 } from "./crypto.js";
 import { CrdtDoc } from "./doc.js";
+import type { Preconnected } from "./preconnect.js";
 import {
   chainHash, Code, decode, decodeFrame, encodeFrame, equalBytes, GENESIS, T, toHex,
   type AckMsg, type BroadcastMsg, type CompactReqMsg, type Entry, type Envelope, type ErrorMsg, type PresenceMsg, type ProposalMsg,
@@ -44,6 +45,8 @@ export interface RelayOptions {
   url: string;
   /** A promise lets the socket open while the token is still being fetched; HELLO waits for it. */
   token: Uint8Array | Promise<Uint8Array>;
+  /** A socket `preconnect` opened early for `url`: the first connection uses it if it is still open. */
+  socket?: Preconnected;
   /** This device's Ed25519 key: the private half signs the challenge. */
   deviceKey: CryptoKey;
   devicePublicKey: Uint8Array;
@@ -193,11 +196,15 @@ export class RelayConnection {
     if (this.stopped) return;
     this.setStatus("connecting");
     const gen = ++this.gen;
-    const ws = new WebSocket(this.opts.url);
+    const pre = this.opts.socket;
+    this.opts.socket = undefined; // only the first connection may use it
+    pre?.stop();
+    const adopt = pre && pre.ws.readyState <= WebSocket.OPEN;
+    const ws = adopt ? pre.ws : new WebSocket(this.opts.url);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
     // Through the frame queue, so HELLO goes out before the answer to the CHALLENGE that follows open.
-    ws.onopen = () => {
+    const hello = () => {
       this.queue = this.queue
         .then(async () => {
           const token = await this.opts.token;
@@ -205,14 +212,20 @@ export class RelayConnection {
         })
         .catch((err) => { this.report(err); ws.close(); });
     };
-    ws.onmessage = (e) => {
-      const frame = new Uint8Array(e.data as ArrayBuffer);
-      // Handle frames strictly in order: the chain is verified entry by entry.
+    // Handle frames strictly in order: the chain is verified entry by entry.
+    const onFrame = (data: ArrayBuffer) => {
+      const frame = new Uint8Array(data);
       this.queue = this.queue.then(() => (gen === this.gen ? this.handle(frame) : undefined)).catch((err) => this.report(err));
     };
+    ws.onopen = hello;
+    ws.onmessage = (e) => onFrame(e.data as ArrayBuffer);
     ws.onclose = (e) => {
       if (gen === this.gen) this.onClose(e.code);
     };
+    if (adopt && ws.readyState === WebSocket.OPEN) {
+      hello(); // open already fired; frames that came since wait behind HELLO
+      pre.early.forEach(onFrame);
+    }
   }
 
   private onClose(code: number): void {

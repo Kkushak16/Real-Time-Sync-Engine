@@ -1,6 +1,6 @@
 import {
   IndexedDbStorage, Keyring, MemoryStorage, RelayConnection, Replica, Workspace, generateDeviceKey, keyFromSeed, keyringFor,
-  mintToken, openFork, previewMerge, publicKeyBytes, type Proposal,
+  mintToken, openFork, previewMerge, publicKeyBytes, takePreconnected, type Proposal,
 } from "@rtse/sdk";
 
 // Two modes, both configured by the URL fragment (browsers never send it to a server):
@@ -56,7 +56,7 @@ $("share").onclick = async () => {
 };
 
 const relay = new RelayConnection({
-  url: relayUrl, token, deviceKey: device.privateKey, devicePublicKey: pub, lock: `rtse:relay:${name}`,
+  url: relayUrl, token, socket: takePreconnected(relayUrl), deviceKey: device.privateKey, devicePublicKey: pub, lock: `rtse:relay:${name}`,
   onStatus: (s) => { $("status").textContent = s; $("status").dataset.s = s; },
   onError: (e) => console.error(e),
   onPresence: (doc, from, data, kind) => {

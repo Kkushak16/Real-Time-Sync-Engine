@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Replica } from "../src/replica.js";
 import { MemoryStorage } from "../src/storage/memory.js";
 import { RelayConnection, RelayError, type Proposal, type RelayStatus } from "../src/relay.js";
+import { preconnect, takePreconnected } from "../src/preconnect.js";
 import { forkId, openFork, previewMerge } from "../src/agents.js";
 import { generateDeviceKey, keyFromSeed, mintToken, publicKeyBytes } from "../src/auth.js";
 import { toHex } from "../src/protocol.js";
@@ -271,6 +272,29 @@ describe.skipIf(!hasGo)("RelayConnection against the Go relay", () => {
     cleanups.push(async () => { await b.close(); await replica.close(); });
     await waitFor(() => text(replica) === "hi", "b syncs once its token arrives");
     expect(opened).toBe(true);
+  });
+
+  it.each(["open, its CHALLENGE buffered", "still connecting"])("adopts a preconnected socket (%s)", async (when) => {
+    const r = await startRelay();
+    const doc = randomUUID();
+    const a = await client(r.url, doc);
+    type(a.replica, "hi");
+    await waitFor(drained(a.replica), "a's edit on the relay");
+    const pre = preconnect(r.url);
+    if (when.startsWith("open")) await waitFor(() => pre.early.length > 0, "challenge buffered");
+    let frames = 0;
+    pre.ws.addEventListener("message", () => frames++); // traffic on this socket proves it was adopted
+    const dev = await device();
+    const replica = await Replica.open({ docId: doc, storage: new MemoryStorage(), channel: false });
+    const b = new RelayConnection({
+      url: r.url, token: dev.token, socket: takePreconnected(r.url), deviceKey: dev.key.privateKey, devicePublicKey: dev.pub, lock: false,
+    });
+    await b.attach(replica, ringFor(doc));
+    b.start();
+    cleanups.push(async () => { await b.close(); await replica.close(); });
+    await waitFor(() => text(replica) === "hi", "b syncs over the adopted socket");
+    expect(frames).toBeGreaterThan(1); // more than the CHALLENGE: the session ran on it
+    expect(takePreconnected(r.url)).toBeUndefined(); // handed out once
   });
 
   it("only one connection per device holds the relay lock (leader tab)", async () => {
