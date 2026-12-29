@@ -89,6 +89,8 @@ The Loro WASM was about 95% of the demo's first-visit bytes, so we replaced it w
 | CRDT WASM | 815 KB | 40.5 KB |
 | WASM + JS bundle | about 870 KB | 68 KB |
 
+Live on https://rtse-demo.fly.dev (2026-12-29, brotli bytes on the wire for a first visit: HTML, JS and WASM): **860,886 B before, 70,506 B after**, 12.2× less. Measured with curl, before and after the deploy.
+
 **CRDT benchmark** (`node bench/crdt-baseline.mjs`, 20,000 single-character edits at random positions, results in `bench/results/baseline-2026-12-28.json`):
 
 | | Loro | rtse-crdt |
